@@ -362,14 +362,15 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js('ui["speed-tempo"].getBoundingClientRect().bottom < ui.frame.getBoundingClientRect().top'), true);
   assert.equal(await js('ui["speed-panel"].getBoundingClientRect().top >= ui.frame.getBoundingClientRect().bottom'), true);
   await js('ui["speed-connect"].click()');
-  await waitFor("inputs.size > 0 && speedMidi.filter(event => event.data[0] === 0x90).length >= 2");
-  const midiClicks = await read("speedMidi.filter(event => event.data[0] === 0x90)");
+  await waitFor("inputs.size > 0 && speedMidi.filter(event => event.data[0] === 0x99).length >= 2");
+  const midiClicks = await read("speedMidi.filter(event => event.data[0] === 0x99)");
   assert(Math.abs(midiClicks[1].time - midiClicks[0].time - 200) < 0.1);
+  assert.deepEqual(midiClicks.slice(0, 2).map(event => event.data), [[0x99, 33, 70], [0x99, 33, 70]]);
   await whileHidden(async () => {
     assert.equal(await js("Boolean(speedPractice.metronome.worker)"), true);
     const start = await js("performance.now()");
     await sleep(1150);
-    const beats = await read(`speedMidi.filter(event => event.data[0] === 0x90 && event.time > ${start})`);
+    const beats = await read(`speedMidi.filter(event => event.data[0] === 0x99 && event.time > ${start})`);
     assert(beats.length >= 5, JSON.stringify(beats));
     for (let index = 1; index < beats.length; index++) {
       assert(Math.abs(beats[index].time - beats[index - 1].time - 200) < 0.1);
@@ -526,10 +527,10 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
     Math.abs(mobile.footer.bottom - mobile.height) < 0.1, JSON.stringify(mobile));
   await js("speedNotes(71, 69, 71)");
   assert.equal(await js('ui["speed-bpm"].value'), "120 / 600 BPM");
-  await waitFor("speedMidi.some(event => event.data[0] === 0x90)");
+  await waitFor("speedMidi.some(event => event.data[0] === 0x99)");
   await js('ui["speed-connect"].click()');
   assert.equal(await js("speedPractice.metronome === undefined && speedPractice.clicks.size === 0"), true);
-  assert.deepEqual(await read("speedMidi.at(-1).data"), [0x80, 108, 0]);
+  assert.deepEqual(await read("speedMidi.at(-1).data"), [0x89, 33, 0]);
   await js('ui["speed-connect"].click()');
   await waitFor("speedPractice.metronome !== undefined");
   await js("window.exitingSpeedRound = speedPractice");

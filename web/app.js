@@ -100,6 +100,8 @@ let scoreIdentity;
 const sessionScores = new Map();
 const scoreMetrics = ["accuracy", "steadiness", "tempo"];
 const speedTempoStep = 10;
+// Metronome Click in the General MIDI drum kit, played on channel 10.
+const metronomeNote = 33;
 let timingRelative = getPreference("timing-relative") === "true";
 let access;
 let connecting = false;
@@ -872,9 +874,6 @@ function enterSpeedPractice(saved) {
   const sections = playbackSections(selection);
   const tempos = scoreTempos(sections);
   const steps = selectionPracticeSteps(sections, scoreClock(sections, tempos));
-  const pitches = new Set(steps.flatMap((step) => step.pitches));
-  let clickPitch = 108;
-  while (clickPitch > 96 && pitches.has(clickPitch)) clickPitch--;
   const historyKey = practiceHistoryKey();
   const played = saved?.played;
   const resumeRound = Array.isArray(played) && played.length === saved.index &&
@@ -904,7 +903,6 @@ function enterSpeedPractice(saved) {
     reconnect: saved?.connected === true,
     marked: [],
     clicks: new Set(),
-    clickPitch,
     historyKey,
     scores: readRoundHistory(historyKey),
   };
@@ -915,7 +913,7 @@ function enterSpeedPractice(saved) {
 
 function stopSpeedMetronome() {
   if (!speedPractice) return;
-  const { metronome, clicks, clickPitch } = speedPractice;
+  const { metronome, clicks } = speedPractice;
   clearTimeout(metronome?.timer);
   metronome?.worker?.terminate();
   speedPractice.metronome = undefined;
@@ -925,7 +923,7 @@ function stopSpeedMetronome() {
   if (output?.state === "connected") {
     try {
       output.clear?.();
-      sendPracticeMidiCue(output, 0x80, [clickPitch], 0);
+      sendPracticeMidiCue(output, 0x89, [metronomeNote], 0);
     } catch (error) {
       console.error(error);
     }
@@ -945,6 +943,7 @@ function startSpeedMetronome() {
   const interval = 60000 / bpm;
   const clock = () => output ? performance.now() : practiceAudio.currentTime * 1000;
   let nextBeat = clock() + 20;
+  // MIDI clock lets the piano's own metronome keep time while the beats stay on a grid the page knows.
   const metronome = { output, interval, firstBeat: nextBeat };
   round.metronome = metronome;
   const isCurrent = () => speedPractice?.metronome === metronome;
@@ -960,8 +959,8 @@ function startSpeedMetronome() {
     while (nextBeat < now + 70) {
       if (output) {
         try {
-          sendPracticeMidiCue(output, 0x90, [round.clickPitch], 65, nextBeat);
-          sendPracticeMidiCue(output, 0x80, [round.clickPitch], 0, nextBeat + Math.min(30, interval / 2));
+          sendPracticeMidiCue(output, 0x99, [metronomeNote], 70, nextBeat);
+          sendPracticeMidiCue(output, 0x89, [metronomeNote], 0, nextBeat + Math.min(30, interval / 2));
         } catch (error) {
           console.error(error);
           stopSpeedMetronome();
@@ -2540,6 +2539,7 @@ ui["speed-output"].addEventListener("change", () => {
   preparePracticeAudio();
   changeSpeedOutput();
 });
+
 ui["plus-one-restart"].addEventListener("click", () => startPlusOneRound(plusOne.steps.length - 1));
 ui["plus-one-add"].addEventListener("click", () => changePlusOneLength(1));
 ui["plus-one-remove"].addEventListener("click", () => changePlusOneLength(-1));
