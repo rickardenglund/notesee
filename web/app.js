@@ -6,8 +6,11 @@ const ui = Object.fromEntries([
   "play", "midi-output", "midi-playback-status", "sustain", "bar-selection", "selection-status",
   "plus-one", "plus-one-panel", "plus-one-status", "plus-one-connect", "plus-one-restart",
   "plus-one-add", "plus-one-remove",
+  "speed", "speed-panel", "speed-status", "speed-connect", "speed-tempo", "speed-bpm", "speed-output",
+  "practice-summary", "speed-controls", "speed-step", "speed-runs", "speed-runs-value", "speed-failures-value",
   "plus-one-results", "round-overall", "round-accuracy", "round-accuracy-value",
   "round-steadiness", "round-steadiness-value", "round-tempo", "round-tempo-value",
+  "round-history", "round-details", "history-length", "history-overall", "history-accuracy", "history-steadiness", "history-tempo",
   "selection-handles",
 ].map((id) => [id, byId(id)]));
 
@@ -93,6 +96,10 @@ let edgeDrag;
 const selectionBars = new Map();
 let loading = false;
 let libraryChoice = "Bach_Minuet_in_G_Major_BWV_Anh._114";
+let scoreIdentity;
+const sessionScores = new Map();
+const scoreMetrics = ["accuracy", "steadiness", "tempo"];
+const speedTempoStep = 10;
 let access;
 let connecting = false;
 let practice;
@@ -101,9 +108,10 @@ let midiMessage = "";
 let playback;
 let zenMode = false;
 let plusOne;
-let successAudio;
-let successMidi;
-const successVelocity = 88;
+let speedPractice;
+let practiceAudio;
+let practiceMidiCue;
+const practiceCueEchoes = new Map();
 let zenBarCount = 1;
 let zenStrip;
 let finishSlide;
@@ -127,6 +135,7 @@ function updateControls() {
   ui.library.disabled = loading;
   ui.zen.disabled = !ready || !selection;
   ui["plus-one"].disabled = ui.zen.disabled;
+  ui.speed.disabled = ui.zen.disabled;
   ui.previous.disabled = !ready || pageIndex === 0;
   ui.next.disabled = !ready || pageIndex >= pages.length - 1;
   ui.smaller.disabled = !ready || zoom <= 70;
@@ -367,6 +376,7 @@ function updateBarSelection() {
   }
   ui.zen.disabled = loading || !selection;
   ui["plus-one"].disabled = ui.zen.disabled;
+  ui.speed.disabled = ui.zen.disabled;
   const message = selection ? barRange(selection.start, selection.end) + " selected · Drag the edges to trim or extend."
     : "Drag across bars or choose the first and last bar.";
   if (ui["selection-status"].textContent !== message) ui["selection-status"].textContent = message;
@@ -575,39 +585,58 @@ function positionZenStrip(direction) {
   };
 }
 
-function setZenMode(active, practiceFromEnd = false) {
+function setZenMode(active, practiceFromEnd = false, restoredStart) {
   if (active === zenMode || !selection) return;
-  const entryButton = practiceFromEnd || plusOne ? ui["plus-one"] : ui.zen;
+  const entryButton = speedPractice ? ui.speed : practiceFromEnd || plusOne ? ui["plus-one"] : ui.zen;
   if (active) {
     barDrag = undefined;
     edgeDrag = undefined;
     stopPlayback();
     normalScroll = { left: ui.frame.scrollLeft, top: window.scrollY };
     if (practiceFromEnd) {
-      const steps = plusOneSteps();
-      const start = Math.max(0, steps.length - 1);
-      plusOne = { steps, start, index: start, marked: [], played: [], wrongNotes: 0 };
+      const steps = selectionPracticeSteps();
+      const lastStep = Math.max(0, steps.length - 1);
+      const start = Number.isInteger(restoredStart) ? Math.max(0, Math.min(lastStep, restoredStart)) : lastStep;
+      const historyKey = practiceHistoryKey();
+      plusOne = { steps, start, index: start, marked: [], played: [], wrongNotes: 0,
+        historyKey, scores: readRoundHistory(historyKey) };
     }
-    first = plusOne ? plusOne.steps.at(-1)?.bar ?? selection.end : selection.start;
+    const round = plusOne ?? speedPractice;
+    first = round?.steps[round.index]?.bar ?? (plusOne ? selection.end : selection.start);
     const savedCount = Number(getPreference("bars-to-show"));
     zenBarCount = Number.isInteger(savedCount) && savedCount >= 1 && savedCount <= 9
-      ? savedCount : plusOne ? 1 : selection.end - selection.start + 1;
+      ? savedCount : round ? 1 : selection.end - selection.start + 1;
     selectionAnchor = undefined;
   } else {
-    releaseSuccessMidi();
+    stopSpeedMetronome();
+    stopSpeedWait();
+    releasePracticeMidiCue();
     plusOne = undefined;
+    speedPractice = undefined;
     first = selection.start;
   }
   pageWidth = undefined;
   zenMode = active;
+  saveActivePractice();
   document.body.classList.toggle("zen-mode", active);
   document.body.classList.toggle("plus-one-mode", Boolean(plusOne));
+  document.body.classList.toggle("speed-mode", Boolean(speedPractice));
   ui["plus-one-panel"].hidden = !plusOne;
+  ui["speed-panel"].hidden = !speedPractice;
+  ui["speed-controls"].hidden = !speedPractice;
   ui["plus-one-results"].hidden = true;
+  const round = plusOne ?? speedPractice;
+  if (round) {
+    const latest = plusOne ? plusOne.scores.at(-1) : matchingRoundScores().at(-1);
+    if (latest) showPlusOneScore(latest);
+    refreshRoundHistory();
+  }
   ui["leave-zen"].hidden = !active;
-  ui["leave-zen"].textContent = plusOne ? "Exit +1" : "Exit Zen mode";
+  ui["leave-zen"].textContent = plusOne ? "Exit +1" : speedPractice ? "Exit speed practice" : "Exit Zen mode";
+  if (speedPractice) ui["practice-summary"].append(ui["leave-zen"]);
+  else ui["speed-panel"].after(ui["leave-zen"]);
   practice = undefined;
-  expected = plusOne?.steps[plusOne.index]?.pitches ?? [];
+  expected = round?.steps[round.index]?.pitches ?? [];
   pressed.clear();
   if (active) {
     ui.frame.scrollLeft = 0;
@@ -616,25 +645,26 @@ function setZenMode(active, practiceFromEnd = false) {
   frameWidth = ui.frame.clientWidth;
   frameHeight = ui.frame.clientHeight;
   render();
-  if (inputs.size && !plusOne) startPractice();
+  if (inputs.size && !round) startPractice();
   drawCursor();
   if (!active && normalScroll) {
     ui.frame.scrollLeft = normalScroll.left;
     window.scrollTo({ top: normalScroll.top });
   }
   updateControls();
-  (active ? ui.frame : entryButton).focus({ preventScroll: true });
+  (active ? speedPractice ? ui["speed-tempo"] : ui.frame : entryButton).focus({ preventScroll: true });
 }
 
 function drawCursor() {
   if (!renderer?.cursor) return;
-  if (plusOne) {
+  const round = plusOne ?? speedPractice;
+  if (round) {
     renderer.cursor.hide();
-    plusOne.noteheads ??= scoreNoteheads(selection.start, selection.end);
-    for (const head of plusOne.marked) head.classList.remove("expected-note");
-    const notes = plusOne.steps[plusOne.index]?.notes ?? [];
-    plusOne.marked = notes.map((note) => plusOne.noteheads.get(note)).filter(Boolean);
-    for (const head of plusOne.marked) head.classList.add("expected-note");
+    round.noteheads ??= scoreNoteheads(selection.start, selection.end);
+    for (const head of round.marked) head.classList.remove("expected-note");
+    const notes = round.steps[round.index]?.notes ?? [];
+    round.marked = notes.map((note) => round.noteheads.get(note)).filter(Boolean);
+    for (const head of round.marked) head.classList.add("expected-note");
     return;
   }
   if (playback || !practice || practice.EndReached || expected.length === 0 || !inputs.size ||
@@ -648,6 +678,7 @@ function drawCursor() {
 
 async function loadScore(source, metadata, choice) {
   if (loading) return;
+  if (speedPractice) setZenMode(false);
   barDrag = undefined;
   edgeDrag = undefined;
   stopPlayback();
@@ -671,6 +702,7 @@ async function loadScore(source, metadata, choice) {
     candidate = new Renderer(stage, rendererOptions);
     await candidate.load(source);
     if (!candidate.Sheet.SourceMeasures.length) throw new Error("This score has no measures.");
+    const identity = choice === "file" ? await importedScoreIdentity(source) : choice;
 
     stage.id = "score";
     stage.className = "score-notation";
@@ -706,6 +738,7 @@ async function loadScore(source, metadata, choice) {
     if (inputs.size) startPractice();
     drawCursor();
     rememberScore(source, choice, candidate);
+    scoreIdentity = identity;
   } catch (error) {
     console.error(error);
     if (stage.isConnected) stage.replaceWith(oldStage);
@@ -793,10 +826,8 @@ function practicePitches(notes) {
   return [...new Set(notes.map(midiPitch))].sort((a, b) => a - b);
 }
 
-function plusOneSteps() {
+function selectionPracticeSteps(sections = playbackSections(selection), elapsedAt = scoreClock(sections)) {
   const steps = [];
-  const sections = playbackSections(selection);
-  const elapsedAt = scoreClock(sections);
   for (let bar = selection.start; bar <= selection.end; bar++) {
     for (const container of measures[bar].VerticalSourceStaffEntryContainers) {
       const time = container.Timestamp.RealValue;
@@ -814,8 +845,8 @@ function plusOneSteps() {
   return steps;
 }
 
-function showPlusOneStep() {
-  const step = plusOne.steps[plusOne.index];
+function showRoundStep(round) {
+  const step = round.steps[round.index];
   expected = step?.pitches ?? [];
   pressed.clear();
   if (step && step.bar !== first) {
@@ -824,15 +855,337 @@ function showPlusOneStep() {
   } else {
     drawCursor();
   }
+  if (speedPractice) saveActivePractice();
   updateControls();
 }
 
+function enterSpeedPractice(saved) {
+  if (loading || zenMode || !selection) return;
+  stopPlayback();
+  preparePracticeAudio();
+  const sections = playbackSections(selection);
+  const tempos = scoreTempos(sections);
+  const steps = selectionPracticeSteps(sections, scoreClock(sections, tempos));
+  const pitches = new Set(steps.flatMap((step) => step.pitches));
+  let clickPitch = 108;
+  while (clickPitch > 96 && pitches.has(clickPitch)) clickPitch--;
+  const historyKey = practiceHistoryKey();
+  const played = saved?.played;
+  const resumeRound = Array.isArray(played) && played.length === saved.index &&
+    saved.index < steps.length && played.every(Number.isFinite);
+  const percent = Number.isFinite(saved?.percent) && saved.percent >= 10 && saved.percent <= 100 ? saved.percent : 50;
+  const previousTempos = Array.isArray(saved?.previousTempos) && saved.previousTempos.every((tempo, index, history) =>
+    Number.isFinite(tempo) && tempo >= 10 && tempo < (history[index + 1] ?? percent))
+    ? saved.previousTempos : [];
+  speedPractice = {
+    steps,
+    target: tempos[0].bpm,
+    percent,
+    previousTempos,
+    retryIncrease: Number.isFinite(saved?.retryIncrease) && saved.retryIncrease > 0 && saved.retryIncrease <= speedTempoStep
+      ? saved.retryIncrease : undefined,
+    streak: Number.isInteger(saved?.streak) && saved.streak >= 0 && saved.streak <= 3 ? saved.streak : 0,
+    failures: Number.isInteger(saved?.failures) && saved.failures >= 0 && saved.failures <= 3 ? saved.failures : 0,
+    advanced: saved?.advanced === true,
+    waiting: saved?.waiting === true,
+    held: new Map(),
+    start: 0,
+    index: resumeRound ? saved.index : 0,
+    played: resumeRound ? played : [],
+    pausedAt: resumeRound ? 0 : undefined,
+    failure: saved?.failure ?? (saved?.failed ? "wrong-note" : undefined),
+    outputId: saved?.outputId,
+    reconnect: saved?.connected === true,
+    marked: [],
+    clicks: new Set(),
+    clickPitch,
+    historyKey,
+    scores: readRoundHistory(historyKey),
+  };
+  setZenMode(true);
+  syncSpeedMidi();
+  if (speedPractice.reconnect && !access) toggleMidi();
+}
+
+function stopSpeedMetronome() {
+  if (!speedPractice) return;
+  const { metronome, clicks, clickPitch } = speedPractice;
+  clearTimeout(metronome?.timer);
+  metronome?.worker?.terminate();
+  speedPractice.metronome = undefined;
+  for (const click of clicks) click.stop();
+  clicks.clear();
+  const output = metronome?.output;
+  if (output?.state === "connected") {
+    try {
+      output.clear?.();
+      sendPracticeMidiCue(output, 0x80, [clickPitch], 0);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+}
+
+function speedMidiOutput() {
+  return access?.outputs.get(ui["speed-output"].value);
+}
+
+function startSpeedMetronome() {
+  const round = speedPractice;
+  if (!round?.steps.length || !inputs.size || round.waiting || round.metronome) return;
+  const output = speedMidiOutput();
+  if (!output && !practiceAudio) return;
+  const bpm = round.target * round.percent / 100;
+  const interval = 60000 / bpm;
+  const clock = () => output ? performance.now() : practiceAudio.currentTime * 1000;
+  let nextBeat = clock() + 20;
+  const metronome = { output };
+  round.metronome = metronome;
+  const isCurrent = () => speedPractice?.metronome === metronome;
+  const schedule = () => {
+    if (!isCurrent()) return;
+    if (!output && practiceAudio.state !== "running") {
+      scheduleMidiTick(metronome, schedule, 100);
+      return;
+    }
+    const now = clock();
+    // Keep beats on the output clock and skip any missed while the tab was stalled.
+    if (nextBeat < now) nextBeat += Math.ceil((now - nextBeat) / interval) * interval;
+    while (nextBeat < now + 70) {
+      if (output) {
+        try {
+          sendPracticeMidiCue(output, 0x90, [round.clickPitch], 65, nextBeat);
+          sendPracticeMidiCue(output, 0x80, [round.clickPitch], 0, nextBeat + Math.min(30, interval / 2));
+        } catch (error) {
+          console.error(error);
+          stopSpeedMetronome();
+          ui["speed-output"].value = "";
+          startSpeedMetronome();
+          return;
+        }
+      } else {
+        playSpeedClick(round, nextBeat / 1000);
+      }
+      nextBeat += interval;
+    }
+    scheduleMidiTick(metronome, schedule, Math.max(0, nextBeat - clock() - 50));
+  };
+  attachMidiTimer(metronome, schedule, isCurrent);
+  schedule();
+}
+
+function playSpeedClick(round, time) {
+  const click = practiceAudio.createOscillator();
+  const envelope = practiceAudio.createGain();
+  click.frequency.value = 1400;
+  envelope.gain.setValueAtTime(0.13, time);
+  envelope.gain.exponentialRampToValueAtTime(0.001, time + 0.03);
+  click.connect(envelope);
+  envelope.connect(practiceAudio.destination);
+  round.clicks.add(click);
+  click.onended = () => round.clicks.delete(click);
+  click.start(time);
+  click.stop(time + 0.03);
+}
+
+function changeSpeedOutput() {
+  if (!speedPractice) return;
+  speedPractice.outputId = ui["speed-output"].value;
+  rememberMidiOutput(speedPractice.outputId);
+  stopSpeedMetronome();
+  startSpeedMetronome();
+  saveActivePractice();
+}
+
+function lowerSpeedTempo() {
+  if (!speedPractice) return;
+  if (!speedMidiOutput()) preparePracticeAudio();
+  const slider = ui["speed-tempo"];
+  const percent = Math.min(slider.valueAsNumber, speedPractice.percent);
+  slider.value = percent;
+  if (percent === speedPractice.percent) return;
+  speedPractice.percent = percent;
+  speedPractice.previousTempos = [];
+  speedPractice.retryIncrease = undefined;
+  speedPractice.streak = 0;
+  speedPractice.failures = 0;
+  speedPractice.advanced = false;
+  speedPractice.index = 0;
+  speedPractice.played = [];
+  speedPractice.failure = undefined;
+  stopSpeedMetronome();
+  startSpeedMetronome();
+  showRoundStep(speedPractice);
+}
+
+function restartSpeedRound() {
+  const round = speedPractice;
+  stopSpeedMetronome();
+  const pitches = [57, 48];
+  if (!playPracticeMidiCue(pitches, 68, speedMidiOutput() ?? null)) playPracticeTones(pitches, 0.09);
+  round.index = 0;
+  round.played = [];
+  round.streak = 0;
+  round.advanced = false;
+  round.waiting = true;
+  round.failure = "wrong-note";
+  round.failures = Math.min(3, round.failures + 1);
+  const previous = round.previousTempos.at(-1);
+  const lower = previous ?? Math.max(10, round.percent - speedTempoStep);
+  if (round.failures === 3 && lower < round.percent) {
+    round.failures = 0;
+    round.previousTempos.pop();
+    round.retryIncrease = (round.percent - lower) / 2;
+    round.percent = lower;
+    round.failure = previous === undefined ? "starting-tempo-lowered" : "tempo-lowered";
+  }
+  waitForSpeedQuiet();
+  showRoundStep(round);
+}
+
+function stopSpeedWait() {
+  if (!speedPractice) return;
+  clearTimeout(speedPractice.restartTimer);
+  speedPractice.restartTimer = undefined;
+}
+
+function waitForSpeedQuiet() {
+  const round = speedPractice;
+  if (!round?.waiting || !inputs.size || round.held.size || round.restartTimer !== undefined) return;
+  round.restartTimer = setTimeout(() => {
+    if (speedPractice !== round) return;
+    round.restartTimer = undefined;
+    round.waiting = false;
+    startSpeedMetronome();
+    saveActivePractice();
+    updateControls();
+  }, 1000);
+}
+
+function trackSpeedKeys(input, status, pitch, noteOn) {
+  const round = speedPractice;
+  const key = (status & 0x0f) * 128 + pitch;
+  let held = round.held.get(input);
+  if (noteOn) {
+    if (!held) {
+      held = new Set();
+      round.held.set(input, held);
+    }
+    held.add(key);
+  } else if (held) {
+    held.delete(key);
+    if (!held.size) round.held.delete(input);
+  }
+  if (!round.waiting) return false;
+  stopSpeedWait();
+  waitForSpeedQuiet();
+  return true;
+}
+
+function advanceSpeedRound(time) {
+  const round = speedPractice;
+  round.failure = undefined;
+  round.advanced = false;
+  round.played.push(time);
+  round.index++;
+  if (round.index === round.steps.length) {
+    recordRoundScore(scorePracticeRound(round.steps, round.played, 0));
+    round.index = 0;
+    round.played = [];
+    round.failures = 0;
+    round.streak = Math.min(3, round.streak + 1);
+    if (round.streak === 3 && round.percent < 100) {
+      round.previousTempos.push(round.percent);
+      round.percent = Math.min(100, round.percent + (round.retryIncrease ?? speedTempoStep));
+      round.retryIncrease = undefined;
+      round.streak = 0;
+      round.advanced = true;
+      stopSpeedMetronome();
+      startSpeedMetronome();
+    }
+  }
+  showRoundStep(round);
+}
+
+function syncSpeedMidi() {
+  if (!speedPractice) return;
+  const select = ui["speed-output"];
+  const outputs = practiceMidiOutputs();
+  select.replaceChildren(new Option("Browser audio", ""), ...outputs.map((output) =>
+    new Option(output.name || "MIDI output", output.id)));
+  select.disabled = !outputs.length;
+  const selected = outputs.find((output) => output.id === speedPractice.outputId);
+  select.value = speedPractice.outputId === "" ? "" : (selected ?? preferredPracticeMidiOutput(outputs))?.id ?? "";
+  if (speedPractice.metronome?.output !== speedMidiOutput()) stopSpeedMetronome();
+  if (inputs.size) {
+    if (speedPractice.pausedAt !== undefined) {
+      const offset = performance.now() - speedPractice.pausedAt;
+      speedPractice.played = speedPractice.played.map((time) => time + offset);
+      speedPractice.pausedAt = undefined;
+    }
+    startSpeedMetronome();
+    waitForSpeedQuiet();
+  } else {
+    stopSpeedMetronome();
+    stopSpeedWait();
+    if (speedPractice.pausedAt === undefined) {
+      speedPractice.index = 0;
+      speedPractice.played = [];
+      showRoundStep(speedPractice);
+    }
+  }
+  saveActivePractice();
+}
+
 function startPlusOneRound(start) {
+  const lengthChanged = plusOne.start !== start;
   plusOne.start = start;
   plusOne.index = start;
   plusOne.played = [];
   plusOne.wrongNotes = 0;
-  showPlusOneStep();
+  saveActivePractice();
+  if (lengthChanged) refreshRoundHistory();
+  showRoundStep(plusOne);
+}
+
+function saveActivePractice() {
+  try {
+    if (plusOne) {
+      sessionStorage.setItem("notesee-active-practice", JSON.stringify({ scoreIdentity, selection, start: plusOne.start }));
+    } else if (speedPractice) {
+      const { percent, previousTempos, retryIncrease, streak, failures, advanced, waiting, index, played, pausedAt,
+        failure, outputId, reconnect } = speedPractice;
+      const now = pausedAt ?? performance.now();
+      sessionStorage.setItem("notesee-active-practice", JSON.stringify({
+        mode: "speed", scoreIdentity, selection, percent, previousTempos, retryIncrease, streak, failures, advanced, waiting,
+        index, failure, outputId,
+        played: played.map((time) => time - now),
+        connected: Boolean(access) || reconnect,
+      }));
+    } else {
+      sessionStorage.removeItem("notesee-active-practice");
+    }
+  } catch {
+    // The current round remains available until the page closes.
+  }
+}
+
+function restoreActivePractice() {
+  if (!renderer) return;
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem("notesee-active-practice"));
+  } catch {
+    return;
+  }
+  if (!saved || saved.scoreIdentity !== scoreIdentity || !saved.selection) return;
+  const { start, end } = saved.selection;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= measures.length) return;
+  if (pageForBar(start) < 0 || pageForBar(start) !== pageForBar(end)) return;
+  first = start;
+  selection = saved.selection;
+  if (saved.mode === "speed") enterSpeedPractice(saved);
+  else setZenMode(true, true, saved.start);
 }
 
 function changePlusOneLength(change) {
@@ -840,7 +1193,7 @@ function changePlusOneLength(change) {
   if (start >= 0 && start < plusOne.steps.length) startPlusOneRound(start);
 }
 
-function scorePlusOneRound(steps, played, wrongNotes) {
+function scorePracticeRound(steps, played, wrongNotes) {
   const correct = steps.reduce((count, step) => count + step.pitches.length, 0);
   const accuracy = Math.round(100 * correct / (correct + wrongNotes));
   const logPaces = [];
@@ -868,85 +1221,230 @@ function scorePlusOneRound(steps, played, wrongNotes) {
   return { overall, accuracy, steadiness, tempo };
 }
 
+async function importedScoreIdentity(source) {
+  const bytes = source instanceof Blob ? new Uint8Array(await source.arrayBuffer()) : new TextEncoder().encode(source);
+  if (crypto.subtle) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return "file:" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  let hash = 2166136261;
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
+  return "file:" + bytes.length + ":" + (hash >>> 0);
+}
+
+function readRoundHistory(key) {
+  if (!sessionScores.has(key)) {
+    let scores = [];
+    try {
+      const stored = JSON.parse(sessionStorage.getItem("notesee-rounds:" + key));
+      if (Array.isArray(stored)) scores = stored;
+    } catch {
+      // The current page can still keep scores in memory.
+    }
+    sessionScores.set(key, scores);
+  }
+  return sessionScores.get(key);
+}
+
+function practiceHistoryKey() {
+  return JSON.stringify([scoreIdentity, selection.start, selection.end,
+    selectionEdgeTime(selection, "start"), selectionEdgeTime(selection, "end")]);
+}
+
+function scoreBand(value) {
+  if (value === null) return "missing";
+  return value < 50 ? "red" : value < 75 ? "yellow" : "green";
+}
+
+function matchingRoundScores() {
+  const round = plusOne ?? speedPractice;
+  if (!round) return [];
+  const steps = round.steps.length - round.start;
+  return round.scores.filter((score) => score.steps === steps);
+}
+
+function refreshRoundHistory() {
+  const scores = matchingRoundScores();
+  ui["round-history"].hidden = !scores.length;
+  if (!scores.length) {
+    if (ui["round-details"].open) ui["round-details"].close();
+    return;
+  }
+  const steps = scores[0].steps;
+  ui["history-length"].textContent = "Session scores · " + steps + (steps === 1 ? " step" : " steps") + " · 0–100";
+  drawScoreHistory("overall", scores);
+  if (ui["round-details"].open) {
+    for (const metric of scoreMetrics) drawScoreHistory(metric, scores);
+  }
+}
+
+function drawScoreHistory(metric, scores) {
+  const plot = ui["history-" + metric];
+  const svgElement = (name, attributes = {}) => {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
+  };
+  const svg = svgElement("svg", { role: "list", "aria-label": plot.getAttribute("aria-label") });
+  svg.style.minWidth = scores.length * 14 + "px";
+  const gradient = svgElement("linearGradient", {
+    id: "history-colors-" + metric, gradientUnits: "userSpaceOnUse",
+    x1: "0%", x2: "0%", y1: "100%", y2: "0%",
+  });
+  for (const [offset, band] of [[0, "red"], [50, "red"], [50, "yellow"], [72, "yellow"], [72, "green"], [100, "green"]]) {
+    gradient.append(svgElement("stop", { offset: offset + "%", "data-band": band }));
+  }
+  const defs = svgElement("defs");
+  defs.append(gradient);
+  const line = svgElement("g", { class: "history-line", stroke: "url(#" + gradient.id + ")", "aria-hidden": "true" });
+  const points = svgElement("g");
+  svg.append(defs, line, points);
+  let previous;
+  for (const [index, score] of scores.entries()) {
+    const value = score[metric];
+    const x = 100 * (index + 0.5) / scores.length + "%";
+    const text = "Round " + (index + 1) + " · " + (value === null ? "Too few steps to measure" : value + "/100");
+    const item = svgElement("g", { role: "listitem", "aria-label": text, "data-band": scoreBand(value) });
+    points.append(item);
+    if (value === null) {
+      previous = undefined;
+      continue;
+    }
+    const y = 94 - 0.88 * value + "%";
+    if (previous) line.append(svgElement("line", { x1: previous.x, y1: previous.y, x2: x, y2: y }));
+    const dot = svgElement("circle", { cx: x, cy: y, r: 3, class: "history-point" });
+    const title = svgElement("title");
+    title.textContent = text;
+    dot.append(title);
+    item.append(dot);
+    previous = { x, y };
+  }
+  plot.replaceChildren(svg);
+  plot.scrollLeft = plot.scrollWidth;
+}
+
 function showPlusOneScore(score) {
   ui["round-overall"].textContent = score.overall + "/100";
-  for (const metric of ["accuracy", "steadiness", "tempo"]) {
+  ui["round-overall"].dataset.band = scoreBand(score.overall);
+  for (const metric of scoreMetrics) {
     const value = score[metric];
     const bar = ui["round-" + metric];
     bar.value = value ?? 0;
+    bar.dataset.band = scoreBand(value);
     bar.setAttribute("aria-valuetext", value === null ? "Too few steps to measure" : value + " out of 100");
     ui["round-" + metric + "-value"].textContent = value ?? "—";
   }
   ui["plus-one-results"].hidden = false;
 }
 
-function prepareSuccessSound() {
+function recordRoundScore(score) {
+  const round = plusOne ?? speedPractice;
+  round.scores.push({ ...score, steps: round.steps.length - round.start });
+  try {
+    sessionStorage.setItem("notesee-rounds:" + round.historyKey, JSON.stringify(round.scores));
+  } catch {
+    // Keep recording scores in memory if the browser storage is unavailable or full.
+  }
+  showPlusOneScore(score);
+  refreshRoundHistory();
+}
+
+function preparePracticeAudio() {
   if (!window.AudioContext) return;
   try {
-    successAudio ??= new AudioContext();
-    if (successAudio.state === "suspended") successAudio.resume().catch(() => {});
+    practiceAudio ??= new AudioContext();
+    if (practiceAudio.state === "suspended") practiceAudio.resume().catch(() => {});
   } catch {
     // Practice remains available when the browser cannot open an audio output.
   }
 }
 
-function releaseSuccessMidi() {
-  if (!successMidi || successMidi.released) return;
-  const { output, pitches, timer } = successMidi;
+function practiceCueKey(status, pitch, velocity) {
+  return status * 16384 + pitch * 128 + velocity;
+}
+
+function sendPracticeMidiCue(output, command, pitches, velocity, time) {
+  const expiry = (time ?? performance.now()) + 100;
+  for (const pitch of pitches) practiceCueEchoes.set(practiceCueKey(command, pitch, velocity), expiry);
+  output.send(pitches.flatMap((pitch) => [command, pitch, velocity]), time);
+}
+
+function releasePracticeMidiCue() {
+  if (!practiceMidiCue) return;
+  const { output, pitches, velocity, timer } = practiceMidiCue;
+  practiceMidiCue = undefined;
   clearTimeout(timer);
-  successMidi.released = true;
-  successMidi.echoUntil = performance.now() + 100;
   if (output.state !== "connected") return;
   try {
-    output.send(pitches.flatMap((pitch) => [0x80, pitch, 0]));
+    sendPracticeMidiCue(output, 0x80, pitches, velocity);
   } catch (error) {
     console.error(error);
   }
 }
 
-function playSuccessSound() {
-  releaseSuccessMidi();
-  const output = access?.outputs.get(ui["midi-output"].value);
-  if (output?.state === "connected" && !/^MIDI Through\b/i.test(output.name)) {
-    const expectedPitches = new Set(plusOne.steps.flatMap((step) => step.pitches));
-    const chords = [[84, 88, 91], [96, 100, 103], [72, 76, 79]];
-    const pitches = chords.find((chord) => chord.every((pitch) => !expectedPitches.has(pitch))) ?? chords[0];
-    try {
-      successMidi = { output, pitches, echoUntil: performance.now() + 250 };
-      output.send(pitches.flatMap((pitch) => [0x90, pitch, successVelocity]));
-      successMidi.timer = setTimeout(releaseSuccessMidi, 150);
-      return;
-    } catch (error) {
-      successMidi = undefined;
-      console.error(error);
-    }
+function practiceMidiOutputs() {
+  return [...(access?.outputs.values() ?? [])].filter((output) =>
+    output.state === "connected" && !/^MIDI Through\b/i.test(output.name));
+}
+
+function preferredPracticeMidiOutput(outputs = practiceMidiOutputs()) {
+  return outputs.find((output) => output.id === ui["midi-output"].value) ?? outputs[0];
+}
+
+function rememberMidiOutput(id) {
+  if (!id) return;
+  ui["midi-output"].value = id;
+  setPreference("midi-output", id);
+}
+
+function playPracticeMidiCue(pitches, velocity, output = preferredPracticeMidiOutput()) {
+  releasePracticeMidiCue();
+  if (output?.state !== "connected" || /^MIDI Through\b/i.test(output.name)) return false;
+  try {
+    sendPracticeMidiCue(output, 0x90, pitches, velocity);
+    practiceMidiCue = { output, pitches, velocity, timer: setTimeout(releasePracticeMidiCue, 150) };
+    return true;
+  } catch (error) {
+    console.error(error);
+    return false;
   }
-  if (successAudio?.state !== "running") return;
-  const now = successAudio.currentTime;
-  for (const [index, frequency] of [523.25, 659.25, 783.99].entries()) {
-    const start = now + index * 0.075;
-    const tone = successAudio.createOscillator();
-    const envelope = successAudio.createGain();
-    tone.frequency.value = frequency;
+}
+
+function playPracticeTones(pitches, stagger = 0) {
+  if (practiceAudio?.state !== "running") return;
+  const now = practiceAudio.currentTime;
+  const peak = stagger ? 0.17 : 0.17 / Math.sqrt(pitches.length);
+  for (const [index, pitch] of pitches.entries()) {
+    const start = now + index * stagger;
+    const tone = practiceAudio.createOscillator();
+    const envelope = practiceAudio.createGain();
+    tone.frequency.value = 440 * 2 ** ((pitch - 69) / 12);
     envelope.gain.setValueAtTime(0.001, start);
-    envelope.gain.linearRampToValueAtTime(0.17, start + 0.015);
+    envelope.gain.linearRampToValueAtTime(peak, start + 0.015);
     envelope.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
     tone.connect(envelope);
-    envelope.connect(successAudio.destination);
+    envelope.connect(practiceAudio.destination);
     tone.start(start);
     tone.stop(start + 0.15);
   }
+}
+
+function playSuccessSound() {
+  const expectedPitches = new Set(plusOne.steps.flatMap((step) => step.pitches));
+  const chords = [[84, 88, 91], [96, 100, 103], [72, 76, 79]];
+  const pitches = chords.find((chord) => chord.every((pitch) => !expectedPitches.has(pitch))) ?? chords[0];
+  if (!playPracticeMidiCue(pitches, 88)) playPracticeTones([72, 76, 79], 0.075);
 }
 
 function advancePlusOne(time) {
   plusOne.played.push(time);
   plusOne.index++;
   if (plusOne.index === plusOne.steps.length) {
-    showPlusOneScore(scorePlusOneRound(plusOne.steps.slice(plusOne.start), plusOne.played, plusOne.wrongNotes));
+    recordRoundScore(scorePracticeRound(plusOne.steps.slice(plusOne.start), plusOne.played, plusOne.wrongNotes));
     playSuccessSound();
     startPlusOneRound(Math.max(0, plusOne.start - 1));
   } else {
-    showPlusOneStep();
+    showRoundStep(plusOne);
   }
 }
 
@@ -979,6 +1477,48 @@ function updateMidiStatus() {
       status = round + " · Step " + (index - start + 1) + " · " + prompt + expected.map(noteName).join(" + ");
     }
     if (ui["plus-one-status"].textContent !== status) ui["plus-one-status"].textContent = status;
+  }
+  if (speedPractice) {
+    ui["speed-connect"].disabled = ui.connect.disabled;
+    ui["speed-connect"].textContent = ui.connect.textContent;
+    const { steps, index, percent, target, streak, failures, failure, advanced, waiting, retryIncrease } = speedPractice;
+    const bpm = (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const tempo = bpm(target * percent / 100) + " / " + bpm(target) + " BPM";
+    ui["speed-tempo"].value = percent;
+    ui["speed-tempo"].setAttribute("aria-valuetext", bpm(percent) + "% · " + tempo);
+    if (ui["speed-bpm"].value !== tempo) ui["speed-bpm"].value = tempo;
+    const increase = Math.min(100 - percent, retryIncrease ?? speedTempoStep);
+    const step = increase ? "Next step +" + bpm(target * increase / 100) + " BPM" : "Written tempo reached";
+    if (ui["speed-step"].textContent !== step) ui["speed-step"].textContent = step;
+    const runs = ui["speed-runs"];
+    const perfect = advanced ? 3 : streak;
+    const lowered = failure === "tempo-lowered" || failure === "starting-tempo-lowered";
+    const failed = lowered ? 3 : failures;
+    const runBalance = perfect - failed;
+    if (Number(runs.getAttribute("aria-valuenow")) !== runBalance) {
+      runs.setAttribute("aria-valuenow", runBalance);
+      runs.setAttribute("aria-valuetext", runBalance === 0 ? "No consecutive runs"
+        : perfect ? perfect + " of 3 perfect runs" : failed + " of 3 failed runs");
+      runs.style.setProperty("--run-angle", (28 * runBalance) + "deg");
+      ui["speed-runs-value"].textContent = perfect + "/3";
+      ui["speed-failures-value"].textContent = failed + "/3";
+    }
+    let status;
+    if (!steps.length) status = "No playable notes in this selection.";
+    else if (midiMessage) status = midiMessage;
+    else {
+      let prompt = "Connect a MIDI keyboard to start.";
+      if (inputs.size) {
+        prompt = waiting ? "Release the keys and wait one second." :
+          "Step " + (index + 1) + " of " + steps.length + " · Play " + expected.map(noteName).join(" + ");
+      }
+      if (failure === "tempo-lowered" && inputs.size) status = "Three failed runs. Back to the previous tempo. · " + prompt;
+      else if (failure === "starting-tempo-lowered" && inputs.size) status = "Three failed runs. Starting tempo lowered. · " + prompt;
+      else if (failure && inputs.size) status = (waiting ? "Wrong note. · " : "Wrong note. Round restarted. · ") + prompt;
+      else if (advanced && inputs.size) status = "Tempo increased. · " + prompt;
+      else status = prompt;
+    }
+    if (ui["speed-status"].textContent !== status) ui["speed-status"].textContent = status;
   }
   ui.play.disabled = !playback && (loading || !renderer || !ui["midi-output"].value);
   ui.play.textContent = playback ? "Stop" : "Play";
@@ -1016,13 +1556,15 @@ function handleMidi(event) {
   const command = status & 0xf0;
   if (command !== 0x80 && command !== 0x90) return;
   const noteOn = command === 0x90 && velocity > 0;
-  // A device with MIDI Thru can echo our own chime back into the practice input.
-  if ((status & 0x0f) === 0 && successMidi?.echoUntil >= performance.now() &&
-      successMidi.pitches.includes(pitch) && (!noteOn || velocity === successVelocity)) return;
+  // Echoed cues must not count as played notes or complete a practice step.
+  const cueKey = practiceCueKey(status, pitch, velocity);
+  const echoExpiry = practiceCueEchoes.get(cueKey);
+  if (practiceCueEchoes.delete(cueKey) && echoExpiry >= performance.now()) return;
   if (noteOn) ui["midi-last-note"].textContent = `Last note: ${noteName(pitch)} (MIDI ${pitch})`;
   if (loading || playback || !expected.length) return;
 
   const input = event.currentTarget;
+  if (speedPractice && trackSpeedKeys(input, status, pitch, noteOn)) return;
   if (!pressed.has(input)) pressed.set(input, new Map());
   const notes = pressed.get(input);
   if (!noteOn) {
@@ -1030,10 +1572,21 @@ function handleMidi(event) {
     return;
   }
 
-  const correct = expected.includes(pitch);
-  if (plusOne && !correct) plusOne.wrongNotes++;
+  if (!expected.includes(pitch)) {
+    if (speedPractice) {
+      restartSpeedRound();
+    } else if (plusOne) {
+      plusOne.wrongNotes++;
+      if (!playPracticeMidiCue(expected, 73)) playPracticeTones(expected);
+    }
+    return;
+  }
   if (!notes.has(pitch)) notes.set(pitch, event.timeStamp);
-  if (correct && expected.every((key) => notes.has(key))) {
+  if (expected.every((key) => notes.has(key))) {
+    if (speedPractice) {
+      advanceSpeedRound(Math.min(...expected.map((key) => notes.get(key))));
+      return;
+    }
     if (plusOne) {
       advancePlusOne(Math.min(...expected.map((key) => notes.get(key))));
       return;
@@ -1042,14 +1595,15 @@ function handleMidi(event) {
     pressed.clear();
     practice.moveToNext();
     findExpected();
-    followPosition();
+    if (zenMode && !expected.length) goToBar(selection.start);
+    else followPosition();
   }
 }
 
 function refreshInputs() {
   if (playback?.output.state === "disconnected") stopPlayback();
   const select = ui["midi-output"];
-  const selected = select.value;
+  const selected = getPreference("midi-output") || select.value;
   const outputs = [...access.outputs.values()].filter((output) => output.state === "connected");
   select.replaceChildren(new Option(outputs.length ? "Choose MIDI output" : "No MIDI output", ""),
     ...outputs.map((output) => new Option(output.name || "MIDI output", output.id)));
@@ -1063,13 +1617,15 @@ function refreshInputs() {
     input.removeEventListener("midimessage", handleMidi);
     inputs.delete(input);
     pressed.delete(input);
+    speedPractice?.held.delete(input);
   }
-  if (!plusOne && !inputs.size && activeInputs.size && !loading) startPractice();
+  if (!plusOne && !speedPractice && !inputs.size && activeInputs.size && !loading) startPractice();
   for (const input of activeInputs) {
     if (inputs.has(input)) continue;
     input.addEventListener("midimessage", handleMidi);
     inputs.add(input);
   }
+  syncSpeedMidi();
   if (practice && inputs.size) followPosition();
   else {
     drawCursor();
@@ -1080,7 +1636,11 @@ function refreshInputs() {
 async function toggleMidi() {
   midiMessage = "";
   if (access) {
-    releaseSuccessMidi();
+    if (speedPractice) speedPractice.reconnect = false;
+    stopSpeedMetronome();
+    stopSpeedWait();
+    speedPractice?.held.clear();
+    releasePracticeMidiCue();
     stopPlayback();
     access.removeEventListener("statechange", refreshInputs);
     for (const output of access.outputs.values()) {
@@ -1097,7 +1657,8 @@ async function toggleMidi() {
     ui["midi-output"].hidden = true;
     ui["midi-playback-status"].textContent = "";
     practice = undefined;
-    if (!plusOne) expected = [];
+    if (!plusOne && !speedPractice) expected = [];
+    syncSpeedMidi();
     drawCursor();
     updateControls();
     return;
@@ -1224,7 +1785,7 @@ function pedalEvents(expressions, sections) {
   return events;
 }
 
-function scoreClock(sections) {
+function scoreTempos(sections) {
   const sourceTempos = measures.flatMap((measure) => measure.TempoExpressions)
     .map((tempo) => ({
       time: tempo.AbsolutePlaybackTimestamp.RealValue,
@@ -1233,12 +1794,15 @@ function scoreClock(sections) {
     .filter(({ bpm }) => Number.isFinite(bpm) && bpm > 0)
     .sort((a, b) => a.time - b.time);
   const defaultTempo = renderer.Sheet.DefaultStartTempoInBpm || 120;
-  const tempos = sections.flatMap(({ start, end, offset }) => [
+  return sections.flatMap(({ start, end, offset }) => [
     { time: start + offset, bpm: sourceTempos.findLast((tempo) => tempo.time <= start)?.bpm ?? defaultTempo },
     ...sourceTempos.filter((tempo) => tempo.time > start && tempo.time < end)
       .map((tempo) => ({ time: tempo.time + offset, bpm: tempo.bpm })),
   ]);
-  let bpm = defaultTempo;
+}
+
+function scoreClock(sections, tempos = scoreTempos(sections)) {
+  let bpm = renderer.Sheet.DefaultStartTempoInBpm || 120;
   let tempoIndex = 0;
   let previousTime = 0;
   let milliseconds = 0;
@@ -1373,9 +1937,10 @@ function animatePlayback() {
 
 function stopPlayback() {
   if (!playback) return;
-  const { output, timer, sounding, pedalDown, animation, highlighted } = playback;
+  const { output, timer, worker, sounding, pedalDown, animation, highlighted } = playback;
   playback = undefined;
   clearTimeout(timer);
+  worker?.terminate();
   if (animation !== undefined) cancelAnimationFrame(animation);
   for (const head of highlighted) head.classList.remove("playing-note");
   if (output.state === "connected") {
@@ -1406,6 +1971,28 @@ function playbackFailed(error) {
   ui["midi-playback-status"].textContent = "Could not play to the selected MIDI output.";
 }
 
+function attachMidiTimer(current, tick, isCurrent) {
+  if (!window.Worker) return;
+  try {
+    const worker = new Worker("./midi-timer.js");
+    current.worker = worker;
+    worker.onmessage = tick;
+    worker.onerror = () => {
+      if (!isCurrent()) return;
+      worker.terminate();
+      current.worker = undefined;
+      tick();
+    };
+  } catch {
+    // Use the page timer if workers are unavailable.
+  }
+}
+
+function scheduleMidiTick(current, tick, delay) {
+  if (current.worker) current.worker.postMessage(delay);
+  else current.timer = setTimeout(tick, delay);
+}
+
 async function togglePlayback() {
   if (playback) {
     stopPlayback();
@@ -1433,16 +2020,20 @@ async function togglePlayback() {
     if (playback !== current) return;
     current.notes = notes;
     mapPlaybackNoteheads();
-    const start = performance.now() + 20;
-    current.startTime = start;
+    current.startTime = performance.now() + 20;
     const schedule = [...events, ...turns].sort((a, b) => a.delay - b.delay);
     let nextEvent = 0;
     let playedPage = pageIndex;
-    const sendDueNotes = () => {
+    const playbackTick = () => {
       if (playback !== current) return;
       try {
-        const elapsed = performance.now() - start;
-        // Keep future messages in the app so Stop can cancel them reliably.
+        let elapsed = performance.now() - current.startTime;
+        const due = schedule[nextEvent]?.delay;
+        // Keep the remaining intervals intact if the browser delays delivery of a tick.
+        if (due !== undefined && elapsed - due > 30) {
+          current.startTime += elapsed - due;
+          elapsed = due;
+        }
         let playedBar;
         while (nextEvent < schedule.length && schedule[nextEvent].delay <= elapsed) {
           const { data, bar } = schedule[nextEvent++];
@@ -1470,14 +2061,19 @@ async function togglePlayback() {
           playedPage = page;
         }
         const nextDelay = schedule[nextEvent]?.delay ?? duration;
-        if (nextEvent === schedule.length && elapsed >= duration) stopPlayback();
-        else current.timer = setTimeout(sendDueNotes, start + nextDelay - performance.now());
+        if (nextEvent === schedule.length && elapsed >= duration) {
+          stopPlayback();
+        } else {
+          const delay = Math.max(0, current.startTime + nextDelay - performance.now());
+          scheduleMidiTick(current, playbackTick, delay);
+        }
       } catch (error) {
         playbackFailed(error);
       }
     };
+    attachMidiTimer(current, playbackTick, () => playback === current);
     current.animation = requestAnimationFrame(animatePlayback);
-    sendDueNotes();
+    playbackTick();
   } catch (error) {
     if (playback === current) playbackFailed(error);
   }
@@ -1613,6 +2209,7 @@ ui.larger.addEventListener("click", () => changeZoom(10));
 ui.connect.addEventListener("click", toggleMidi);
 ui.play.addEventListener("click", togglePlayback);
 ui["midi-output"].addEventListener("change", () => {
+  rememberMidiOutput(ui["midi-output"].value);
   ui["midi-playback-status"].textContent = "";
   updateMidiStatus();
 });
@@ -1626,8 +2223,15 @@ ui.sustain.addEventListener("change", () => {
   }
 });
 window.addEventListener("pagehide", () => {
-  releaseSuccessMidi();
+  if (speedPractice) saveActivePractice();
+  stopSpeedMetronome();
+  stopSpeedWait();
+  releasePracticeMidiCue();
   stopPlayback();
+});
+window.addEventListener("pageshow", () => {
+  startSpeedMetronome();
+  waitForSpeedQuiet();
 });
 
 function setTheme(theme) {
@@ -1649,19 +2253,36 @@ ui.sustain.checked = getPreference("sustain") !== "false";
 ui.theme.addEventListener("change", () => setTheme(ui.theme.value));
 ui.zen.addEventListener("click", () => setZenMode(true));
 ui["plus-one"].addEventListener("click", () => {
-  prepareSuccessSound();
+  preparePracticeAudio();
   setZenMode(true, true);
 });
-ui["plus-one-connect"].addEventListener("click", () => {
-  prepareSuccessSound();
+function connectPracticeMidi() {
+  preparePracticeAudio();
   toggleMidi();
+}
+ui["plus-one-connect"].addEventListener("click", connectPracticeMidi);
+ui.speed.addEventListener("click", () => enterSpeedPractice());
+ui["speed-connect"].addEventListener("click", connectPracticeMidi);
+ui["speed-tempo"].addEventListener("input", lowerSpeedTempo);
+ui["speed-output"].addEventListener("change", () => {
+  preparePracticeAudio();
+  changeSpeedOutput();
 });
 ui["plus-one-restart"].addEventListener("click", () => startPlusOneRound(plusOne.steps.length - 1));
 ui["plus-one-add"].addEventListener("click", () => changePlusOneLength(1));
 ui["plus-one-remove"].addEventListener("click", () => changePlusOneLength(-1));
 ui["leave-zen"].addEventListener("click", () => setZenMode(false));
+ui["round-history"].addEventListener("click", () => {
+  const scores = matchingRoundScores();
+  if (!scores.length) return;
+  ui["round-details"].showModal();
+  for (const metric of scoreMetrics) {
+    drawScoreHistory(metric, scores);
+  }
+});
 
 document.addEventListener("keydown", (event) => {
+  if (ui["round-details"].open) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const editing = event.target.closest("input, select, [contenteditable]");
   const key = event.key.toLowerCase();
@@ -1683,7 +2304,7 @@ document.addEventListener("keydown", (event) => {
       setPreference("bars-to-show", zenBarCount);
       render();
       updateControls();
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    } else if (!speedPractice && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
       const direction = event.key === "ArrowLeft" ? -1 : 1;
       const index = first + direction;
@@ -1732,4 +2353,4 @@ new ResizeObserver(() => {
 for (const [key, score] of Object.entries(starterScores)) {
   ui.library.add(new Option(score.catalogTitle || score.title, key));
 }
-loadRecentScore();
+loadRecentScore().then(restoreActivePractice);
