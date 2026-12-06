@@ -154,7 +154,7 @@ async function checkScoreHistory({ js, read, key, reload, viewport }) {
   assert.equal(await js('ui["plus-one-results"].querySelectorAll(".round-score-card").length'),1);
   assert.deepEqual(await read('[...ui["history-overall"].querySelectorAll("[role=listitem]")].map(point=>point.dataset.band)'),['red','yellow','yellow','green']);
   assert.deepEqual(await read('scoreMetrics.map(metric=>ui["round-"+metric].dataset.band)'),['green','red','yellow']);
-  const heights = await read('[...ui["history-overall"].querySelectorAll("circle")].map(point=>point.getBoundingClientRect().top)');
+  const heights = await read('[...ui["history-overall"].querySelectorAll(".history-point")].map(point=>point.getBoundingClientRect().top)');
   assert(heights[3] < heights[1] && heights[1] < heights[0], JSON.stringify(heights));
   assert.equal(await js('ui["history-overall"].querySelectorAll("line").length'), 3);
   assert.deepEqual(await read('scoreMetrics.map(metric=>getComputedStyle(ui["round-"+metric]).accentColor)'), ['rgb(50, 118, 65)','rgb(186, 55, 55)','rgb(179, 128, 0)']);
@@ -267,11 +267,20 @@ async function checkMidiAndPractice({ js, read, key, waitFor, whileHidden, reloa
   await note(64, 300);
   assert.deepEqual(await read("expected"), [62]);
   assert.equal(await js('ui["round-overall"].textContent'), "100/100");
-  assert.equal(await js('ui["history-overall"].querySelectorAll("circle").length'), 1);
-  assert.match(await js('ui["history-overall"].querySelector("title").textContent'), /100\/100$/);
+  assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), 1);
+  assert.equal(await js('ui["round-card"].hasAttribute("role")'), false);
+  assert.deepEqual(await read(`fittedRoundTiming([{ onset: 0 }, { onset: 500 }, { onset: 1000 }, { onset: 1500 }],
+    [100, 700, 1100, 1700], 0).offsets`), [-20, 60, -60, 20]);
+  await js('ui["round-timing"].showModal(); drawRoundTiming({ bpm: 120, interval: 500, offsets: [-80, 80], start: 0, fitted: true })');
+  assert.deepEqual(await read('[...ui["round-timing-score"].querySelectorAll(".timing-mark")].map(mark => mark.dataset.band)'), ["yellow", "yellow"]);
+  assert.equal(await js('ui["round-timing-relative"].closest("label").checkVisibility()'), false);
+  assert.match(await js('ui["round-timing-summary"].textContent'), /^Your average speed: 120 bpm · 0 of 2 notes on the beat$/);
+  await key("\uE00C");
+  assert.equal(await js('!ui["round-timing"].open && Boolean(plusOne)'), true);
+  assert.match(await js('ui["history-overall"].querySelector("[role=listitem]:last-child").getAttribute("aria-label")'), /100\/100$/);
   await js('ui["plus-one-remove"].click()');
   assert.deepEqual(await read("expected"), [64]);
-  assert.match(await js('ui["history-overall"].querySelector("title").textContent'), /50\/100$/);
+  assert.match(await js('ui["history-overall"].querySelector("[role=listitem]:last-child").getAttribute("aria-label")'), /50\/100$/);
   assert.equal(await js('ui["round-overall"].textContent'), "100/100");
   await key("\uE012");
   assert.deepEqual(await read("expected"), [62]);
@@ -400,7 +409,26 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   })()`), true);
   assert.deepEqual(await read('["round-overall", "round-accuracy-value", "round-tempo-value"].map(id => ui[id].textContent)'),
     ["75/100", "100", "50"]);
-  assert.equal(await js('ui["history-overall"].querySelectorAll("circle").length'), 2);
+  assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), 2);
+  const timingOf = (beat) => read(`speedRoundTiming({ metronome: { output: true, interval: 200, firstBeat: 1000 }, percent: 50,
+    steps: [{ onset: 0, beat: ${beat} }, { onset: 100, beat: 1 }, { onset: 200, beat: 2 }], played: [1610, 1795, 2030] }).offsets`);
+  assert.deepEqual(await timingOf(0), [10, -5, 30]);
+  assert.deepEqual(await timingOf(0.5), [-90, -105, -70]);
+  assert.equal(await js('ui["round-card"].getAttribute("role")'), "button");
+  await click("#round-card");
+  assert.equal(await js('ui["round-timing"].open'), true);
+  assert.equal(await js('ui["round-timing-score"].querySelectorAll(".timing-mark").length'), await js("speedPractice.steps.length"));
+  assert(await js('ui["round-timing-score"].querySelectorAll(".vf-notehead").length > 0'));
+  assert.match(await js('ui["round-timing-summary"].textContent'), /^300 bpm · \d of 2 notes on the beat · on average /);
+  assert.equal(await js('ui["round-timing-score"].querySelectorAll(".timing-note[data-band]").length'), 2);
+  assert.equal(await js('ui["score"].querySelectorAll("[data-timing-step]").length'), 0);
+  await js('drawRoundTiming({ bpm: 300, interval: 200, offsets: [20, 60] })');
+  assert.deepEqual(await read('[...ui["round-timing-score"].querySelectorAll(".timing-mark")].map(mark => mark.dataset.band)'), ["green", "red"]);
+  await click("#round-timing-relative");
+  assert.deepEqual(await read('[...ui["round-timing-score"].querySelectorAll(".timing-mark")].map(mark => mark.dataset.band)'), ["green", "green"]);
+  await click("#round-timing-relative");
+  await key("\uE00C");
+  assert.equal(await js('!ui["round-timing"].open && zenMode'), true);
   await js("speedNotes(60)");
   assert.match(await js('ui["speed-status"].textContent'), /Wrong note. · Release the keys and wait one second/);
   assert.equal(await js('ui["speed-runs-value"].textContent'), "0/3");
@@ -485,7 +513,7 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.match(await js('ui["speed-status"].textContent'), /Step 2/);
   assert.equal(await js('ui["speed-runs-value"].textContent'), "1/3");
   assert.deepEqual(await read("expected"), [71]);
-  assert.equal(await js('ui["history-overall"].querySelectorAll("circle").length'), savedScoreCount);
+  assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), savedScoreCount);
   await viewport(360, 740);
   const mobile = await read(`({
     controls: ui["speed-controls"].getBoundingClientRect(),
@@ -510,7 +538,7 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js("exitingSpeedRound.metronome === undefined && exitingSpeedRound.clicks.size === 0"), true);
   await click("#plus-one");
   await key("\uE012");
-  assert.equal(await js('ui["history-overall"].querySelectorAll("circle").length'), savedScoreCount + 2);
+  assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), savedScoreCount + 2);
   await key("\uE00C");
   await reload();
   assert.equal(await js("Boolean(speedPractice)"), false);

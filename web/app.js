@@ -10,7 +10,7 @@ const ui = Object.fromEntries([
   "practice-summary", "speed-controls", "speed-step", "speed-runs", "speed-runs-value", "speed-failures-value",
   "plus-one-results", "round-overall", "round-accuracy", "round-accuracy-value",
   "round-steadiness", "round-steadiness-value", "round-tempo", "round-tempo-value",
-  "round-history", "round-details", "history-length", "history-overall", "history-accuracy", "history-steadiness", "history-tempo",
+  "round-card", "round-history", "round-details", "round-timing", "round-timing-summary", "round-timing-relative", "round-timing-score", "history-length", "history-overall", "history-accuracy", "history-steadiness", "history-tempo",
   "selection-handles",
 ].map((id) => [id, byId(id)]));
 
@@ -100,6 +100,7 @@ let scoreIdentity;
 const sessionScores = new Map();
 const scoreMetrics = ["accuracy", "steadiness", "tempo"];
 const speedTempoStep = 10;
+let timingRelative = getPreference("timing-relative") === "true";
 let access;
 let connecting = false;
 let practice;
@@ -493,8 +494,7 @@ function signatureGlyph(element, kind, key) {
   return { element: copy, left, width: bounds.x + bounds.width - left };
 }
 
-function drawZenSignatures(index) {
-  const svg = ui["score-context"];
+function drawZenSignatures(index, svg = ui["score-context"]) {
   const { bars, staffLines, widths, width, brace } = zenStrip.context;
   svg.replaceChildren();
   if (brace) svg.append(brace.cloneNode(true));
@@ -522,6 +522,16 @@ function drawZenSignatures(index) {
   }
 }
 
+function zenStripRange(start, end) {
+  const firstBar = zenStrip.bars[start];
+  const lastBar = zenStrip.bars[end];
+  const left = start === selection.start && selection.startAt !== undefined
+    ? firstBar.cuts.find(({ time }) => time === selection.startAt)?.x ?? firstBar.left : firstBar.left;
+  const right = end === selection.end && selection.endAt !== undefined
+    ? lastBar.cuts.find(({ time }) => time === selection.endAt)?.x ?? lastBar.right : lastBar.right;
+  return { left, right };
+}
+
 function zenCamera(index) {
   const width = ui.frame.clientWidth;
   const height = ui.frame.clientHeight;
@@ -529,12 +539,7 @@ function zenCamera(index) {
   const availableWidth = Math.max(1, Math.min(1200, width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
   const availableHeight = Math.max(1, height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom));
   const end = Math.min(index + zenBarCount - 1, selection.end);
-  const firstBar = zenStrip.bars[index];
-  const lastBar = zenStrip.bars[end];
-  const left = index === selection.start && selection.startAt !== undefined
-    ? firstBar.cuts.find(({ time }) => time === selection.startAt)?.x ?? firstBar.left : firstBar.left;
-  const right = end === selection.end && selection.endAt !== undefined
-    ? lastBar.cuts.find(({ time }) => time === selection.endAt)?.x ?? lastBar.right : lastBar.right;
+  const { left, right } = zenStripRange(index, end);
   const musicWidth = Math.max(1, right - left);
   const fullWidth = zenStrip.context.width + musicWidth;
   const scale = Math.min(availableWidth / fullWidth, availableHeight / Math.max(1, zenStrip.height), 2.5);
@@ -838,7 +843,8 @@ function selectionPracticeSteps(sections = playbackSections(selection), elapsedA
       const notes = practiceNotes(voices);
       if (notes.length) {
         const onset = elapsedAt(measures[bar].AbsoluteTimestamp.RealValue + time + sections[0].offset);
-        steps.push({ bar, notes, pitches: practicePitches(notes), onset });
+        // Quarter-note position inside the bar, so the metronome grid can be lined up with the first step.
+        steps.push({ bar, notes, pitches: practicePitches(notes), onset, beat: time * 4 });
       }
     }
   }
@@ -939,7 +945,7 @@ function startSpeedMetronome() {
   const interval = 60000 / bpm;
   const clock = () => output ? performance.now() : practiceAudio.currentTime * 1000;
   let nextBeat = clock() + 20;
-  const metronome = { output };
+  const metronome = { output, interval, firstBeat: nextBeat };
   round.metronome = metronome;
   const isCurrent = () => speedPractice?.metronome === metronome;
   const schedule = () => {
@@ -1089,7 +1095,7 @@ function advanceSpeedRound(time) {
   round.played.push(time);
   round.index++;
   if (round.index === round.steps.length) {
-    recordRoundScore(scorePracticeRound(round.steps, round.played, 0));
+    recordRoundScore({ ...scorePracticeRound(round.steps, round.played, 0), timing: speedRoundTiming(round) });
     round.index = 0;
     round.played = [];
     round.failures = 0;
@@ -1105,6 +1111,253 @@ function advanceSpeedRound(time) {
     }
   }
   showRoundStep(round);
+}
+
+function speedBeatOrigin(metronome) {
+  if (metronome.output) return metronome.firstBeat;
+  // Audio clicks are scheduled on the audio clock; MIDI input arrives on the page clock.
+  const stamp = practiceAudio.getOutputTimestamp?.();
+  const shift = stamp?.performanceTime
+    ? stamp.performanceTime - stamp.contextTime * 1000
+    : performance.now() - practiceAudio.currentTime * 1000;
+  return metronome.firstBeat + shift;
+}
+
+function speedRoundTiming(round) {
+  const metronome = round.metronome;
+  if (!metronome) return undefined;
+  const { interval } = metronome;
+  const origin = speedBeatOrigin(metronome);
+  const written = round.steps.map((step) => (step.onset - round.steps[0].onset) * 100 / round.percent);
+  const drift = round.played.reduce((sum, time, index) => sum + time - written[index], 0) / written.length;
+  // Line the round up with the click nearest to how it was played, keeping the first step's offbeat position.
+  const phase = (round.steps[0].beat % 1) * interval;
+  const start = origin + phase + Math.round((drift - origin - phase) / interval) * interval;
+  return {
+    bpm: Math.round(60000 / interval),
+    interval: Math.round(interval * 10) / 10,
+    offsets: round.played.map((time, index) => Math.round(time - start - written[index])),
+  };
+}
+
+function fittedRoundTiming(steps, played, start) {
+  // Without a metronome, compare each note to the steady tempo that best fits the whole round.
+  if (steps.length < 3) return undefined;
+  const written = steps.map((step) => step.onset - steps[0].onset);
+  const meanWritten = written.reduce((sum, time) => sum + time, 0) / written.length;
+  const meanPlayed = played.reduce((sum, time) => sum + time, 0) / played.length;
+  let covariance = 0;
+  let variance = 0;
+  for (const [index, time] of written.entries()) {
+    covariance += (time - meanWritten) * (played[index] - meanPlayed);
+    variance += (time - meanWritten) ** 2;
+  }
+  const pace = covariance / variance;
+  if (!(pace > 0)) return undefined;
+  const interval = pace * 60000 / scoreTempos(playbackSections(selection))[0].bpm;
+  return {
+    bpm: Math.round(60000 / interval),
+    interval: Math.round(interval * 10) / 10,
+    offsets: played.map((time, index) => Math.round(time - meanPlayed - pace * (written[index] - meanWritten))),
+    start,
+    fitted: true,
+  };
+}
+
+function timingBand(offset, interval) {
+  const share = Math.abs(offset) / interval;
+  return share <= 0.1 ? "green" : share <= 0.25 ? "yellow" : "red";
+}
+
+function svgElement(name, attributes = {}) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
+}
+
+function lastRoundTiming() {
+  // A finished +1 round starts the next, longer one, so its score is the latest rather than one of the current length.
+  if (plusOne) return plusOne.scores.at(-1)?.timing;
+  return speedPractice ? matchingRoundScores().at(-1)?.timing : undefined;
+}
+
+function openRoundTiming() {
+  const timing = lastRoundTiming();
+  if (!timing || !zenStrip) return;
+  ui["round-timing-relative"].checked = timingRelative;
+  ui["round-timing"].showModal();
+  drawRoundTiming(timing);
+}
+
+function selectionInk(svg, left, right) {
+  let top = Infinity;
+  let bottom = -Infinity;
+  const toScore = svg.getScreenCTM()?.inverse();
+  for (const element of svg.querySelectorAll("path, rect, text, line, circle, ellipse, polygon, polyline, use")) {
+    let box;
+    try {
+      box = element.getBBox();
+    } catch {
+      continue;
+    }
+    if (toScore && element.closest("[transform]")) {
+      // Some labels are shifted with a transform, which getBBox leaves out.
+      const matrix = toScore.multiply(element.getScreenCTM());
+      const a = new DOMPoint(box.x, box.y).matrixTransform(matrix);
+      const b = new DOMPoint(box.x + box.width, box.y + box.height).matrixTransform(matrix);
+      box = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) };
+    }
+    if ((!box.width && !box.height) || box.x > right || box.x + box.width < left) continue;
+    top = Math.min(top, box.y);
+    bottom = Math.max(bottom, box.y + box.height);
+  }
+  return Number.isFinite(top) ? { top: top - 6, bottom: bottom + 6 }
+    : { top: zenStrip.top, bottom: zenStrip.top + zenStrip.height };
+}
+
+function drawRoundTiming(timing) {
+  const dialog = ui["round-timing"];
+  dialog.timing = timing;
+  const view = ui["round-timing-score"];
+  const steps = (plusOne ?? speedPractice).steps.slice(timing.start ?? 0);
+  const relative = timing.fitted || timingRelative;
+  const firstBar = steps[0].bar;
+  const source = ui.score.querySelector("svg");
+  const { left, right } = zenStripRange(firstBar, selection.end);
+  const contextWidth = zenStrip.context.width;
+  const musicWidth = Math.max(1, right - left);
+  // Crop to what the selected bars draw, not to the tallest bar anywhere in the piece.
+  const ink = selectionInk(source, left, right);
+  const mean = timing.offsets.reduce((sum, offset) => sum + offset, 0) / timing.offsets.length;
+  const offsets = timing.offsets.map((offset) => Math.round(relative ? offset - mean : offset));
+
+  // Half a beat early or late reaches the edge of the lane.
+  const lane = 20;
+  const baseline = ink.bottom + 14 + lane;
+  const numbersY = baseline + lane + 14;
+  const bottom = numbersY + 6;
+  const width = contextWidth + musicWidth + 12;
+  const height = bottom - ink.top;
+  const offsetTop = view.getBoundingClientRect().top - dialog.getBoundingClientRect().top;
+  const available = innerHeight - 24 - offsetTop - 16 - 18;
+  const zoom = Math.max(0.5, Math.min(1.5, available / height));
+  const svg = svgElement("svg", { viewBox: [0, ink.top, width, height].join(" "), width: width * zoom, height: height * zoom });
+
+  const signatures = svgElement("g");
+  drawZenSignatures(firstBar, signatures);
+
+  // Tag the played noteheads so their copies in the excerpt can be coloured and linked to the lane.
+  const noteheads = scoreNoteheads(firstBar, selection.end);
+  const positions = [];
+  const tagged = [];
+  for (const [index, step] of steps.entries()) {
+    const heads = step.notes.map((note) => noteheads.get(note)).filter(Boolean);
+    for (const head of heads) {
+      head.setAttribute("data-timing-step", index);
+      tagged.push(head);
+    }
+    const boxes = heads.map((head) => head.getBBox());
+    const leftmost = boxes.reduce((first, box) => !first || box.x < first.x ? box : first, undefined);
+    positions[index] = leftmost && contextWidth + leftmost.x + leftmost.width / 2 - left;
+  }
+  const excerpt = svgElement("svg", { x: contextWidth, y: ink.top, width: musicWidth, height: ink.bottom - ink.top,
+    viewBox: [left, ink.top, musicWidth, ink.bottom - ink.top].join(" ") });
+  for (const child of source.children) excerpt.append(child.cloneNode(true));
+  for (const head of tagged) head.removeAttribute("data-timing-step");
+  for (const element of excerpt.querySelectorAll("[id]")) element.removeAttribute("id");
+  for (const element of excerpt.querySelectorAll(".expected-note, .playing-note")) {
+    element.classList.remove("expected-note", "playing-note");
+  }
+  for (const head of excerpt.querySelectorAll("[data-timing-step]")) {
+    const offset = offsets[head.dataset.timingStep];
+    head.classList.add("timing-note");
+    if (Number.isFinite(offset)) head.dataset.band = timingBand(offset, timing.interval);
+  }
+
+  const guides = svgElement("g", { class: "timing-guides", "aria-hidden": "true" });
+  const laneEnd = width - 6;
+  guides.append(
+    svgElement("line", { x1: contextWidth, x2: laneEnd, y1: baseline, y2: baseline, class: "timing-baseline" }),
+    svgElement("line", { x1: contextWidth, x2: laneEnd, y1: baseline - lane / 2, y2: baseline - lane / 2, class: "timing-guide" }),
+    svgElement("line", { x1: contextWidth, x2: laneEnd, y1: baseline + lane / 2, y2: baseline + lane / 2, class: "timing-guide" }),
+  );
+  for (const [word, y] of [["late", baseline - lane / 2], ["early", baseline + lane / 2]]) {
+    const label = svgElement("text", { x: contextWidth - 6, y, dy: "0.35em", "text-anchor": "end", class: "timing-axis" });
+    label.textContent = word;
+    guides.append(label);
+  }
+  for (let bar = firstBar; bar <= selection.end; bar++) {
+    const x = contextWidth + Math.max(zenStrip.bars[bar].left, left) - left + 2;
+    const label = svgElement("text", { x, y: numbersY, class: "timing-axis" });
+    label.textContent = "Bar " + shownBar(bar);
+    guides.append(label);
+  }
+
+  const marks = svgElement("g", { role: "list", "aria-label": timing.fitted ? "Note timing against your average speed"
+    : "Note timing against the metronome" + (relative ? ", relative to your average" : "") });
+  for (const [index, step] of steps.entries()) {
+    const offset = offsets[index];
+    const x = positions[index];
+    if (!Number.isFinite(offset) || x === undefined) continue;
+    const share = offset / timing.interval;
+    const clamped = Math.max(-0.5, Math.min(0.5, share));
+    const end = baseline - clamped * 2 * lane;
+    const band = timingBand(offset, timing.interval);
+    const words = offset === 0 ? "on the beat" : Math.abs(offset) + " ms " + (offset < 0 ? "early" : "late");
+    const item = svgElement("g", { role: "listitem", class: "timing-mark", "data-band": band, "data-timing-step": index,
+      "aria-label": "Bar " + shownBar(step.bar) + ", " + noteName(step.pitches[0]) + ": " + words });
+    item.append(
+      svgElement("rect", { x: x - 7, y: baseline - lane - 4, width: 14, height: 2 * lane + 8, class: "timing-hit" }),
+      svgElement("line", { x1: x, x2: x, y1: baseline, y2: end, class: "timing-bar" }),
+      svgElement("circle", { cx: x, cy: end, r: 2.5, class: "timing-dot" }),
+    );
+    if (clamped !== share) {
+      // Further off than the lane shows: point past its edge.
+      const side = -Math.sign(share);
+      item.append(svgElement("path", { d: `M${x} ${end + side * 7}L${x - 3.5} ${end + side * 2}L${x + 3.5} ${end + side * 2}Z`,
+        class: "timing-arrow" }));
+    }
+    // Keep the number clear of the pointer, which extends down and to the right.
+    const label = svgElement("text", { x: x - 8, y: end, dy: "0.35em", class: "timing-value", "text-anchor": "end",
+      "aria-hidden": "true" });
+    label.textContent = (offset > 0 ? "+" : offset < 0 ? "−" : "") + Math.abs(offset) + " ms";
+    item.append(label);
+    marks.append(item);
+  }
+
+  svg.addEventListener("pointerover", (event) => {
+    const index = event.target.closest("[data-timing-step]")?.dataset.timingStep;
+    if (index === svg.dataset.active) return;
+    for (const element of svg.querySelectorAll(".is-active")) element.classList.remove("is-active");
+    if (index === undefined) {
+      delete svg.dataset.active;
+      return;
+    }
+    svg.dataset.active = index;
+    for (const element of svg.querySelectorAll(`[data-timing-step="${index}"]`)) element.classList.add("is-active");
+    // Draw the active mark last so its number sits above its neighbours.
+    const item = marks.querySelector(`[data-timing-step="${index}"]`);
+    if (item && marks.lastChild !== item) marks.append(item);
+  });
+  svg.addEventListener("pointerleave", () => {
+    for (const element of svg.querySelectorAll(".is-active")) element.classList.remove("is-active");
+    delete svg.dataset.active;
+  });
+
+  svg.append(signatures, excerpt, guides, marks);
+  view.replaceChildren(svg);
+  view.scrollLeft = 0;
+
+  const onBeat = offsets.filter((offset) => timingBand(offset, timing.interval) === "green").length;
+  const average = Math.round(mean);
+  const notes = onBeat + " of " + offsets.length + (offsets.length === 1 ? " note" : " notes") + " on the beat";
+  ui["round-timing-summary"].textContent = timing.fitted
+    ? "Your average speed: " + timing.bpm + " bpm · " + notes
+    : timing.bpm + " bpm · " + notes + " · on average " +
+      (average === 0 ? "on the beat" : Math.abs(average) + " ms " + (average < 0 ? "early" : "late"));
+  ui["round-timing-relative"].closest("label").hidden = Boolean(timing.fitted);
+  view.setAttribute("aria-label", timing.fitted ? "Last round, with each note's timing against your average speed"
+    : "Last round, with each note's timing against the metronome");
 }
 
 function syncSpeedMidi() {
@@ -1268,6 +1521,7 @@ function refreshRoundHistory() {
   ui["round-history"].hidden = !scores.length;
   if (!scores.length) {
     if (ui["round-details"].open) ui["round-details"].close();
+    if (ui["round-timing"].open) ui["round-timing"].close();
     return;
   }
   const steps = scores[0].steps;
@@ -1280,11 +1534,6 @@ function refreshRoundHistory() {
 
 function drawScoreHistory(metric, scores) {
   const plot = ui["history-" + metric];
-  const svgElement = (name, attributes = {}) => {
-    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
-    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-    return element;
-  };
   const svg = svgElement("svg", { role: "list", "aria-label": plot.getAttribute("aria-label") });
   svg.style.minWidth = scores.length * 14 + "px";
   const gradient = svgElement("linearGradient", {
@@ -1313,10 +1562,15 @@ function drawScoreHistory(metric, scores) {
     const y = 94 - 0.88 * value + "%";
     if (previous) line.append(svgElement("line", { x1: previous.x, y1: previous.y, x2: x, y2: y }));
     const dot = svgElement("circle", { cx: x, cy: y, r: 3, class: "history-point" });
-    const title = svgElement("title");
-    title.textContent = text;
-    dot.append(title);
-    item.append(dot);
+    const hit = svgElement("circle", { cx: x, cy: y, r: 9, class: "history-hit" });
+    // Sit left of the point so the pointer, which extends down and right, does not cover it.
+    const right = index === 0 && scores.length > 1;
+    const label = svgElement("text", {
+      x, y, class: "history-value", "aria-hidden": "true",
+      "text-anchor": right ? "start" : "end", dx: right ? 16 : -12, dy: "0.35em",
+    });
+    label.textContent = value;
+    item.append(hit, dot, label);
     previous = { x, y };
   }
   plot.replaceChildren(svg);
@@ -1334,6 +1588,18 @@ function showPlusOneScore(score) {
     bar.setAttribute("aria-valuetext", value === null ? "Too few steps to measure" : value + " out of 100");
     ui["round-" + metric + "-value"].textContent = value ?? "—";
   }
+  const card = ui["round-card"];
+  const timing = (speedPractice || plusOne) && score.timing;
+  card.classList.toggle("has-timing", Boolean(timing));
+  if (timing) {
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-haspopup", "dialog");
+    card.setAttribute("aria-controls", "round-timing");
+    card.setAttribute("aria-label", "Last round " + score.overall + "/100. Show the timing of each note");
+    card.tabIndex = 0;
+  } else {
+    for (const name of ["role", "aria-haspopup", "aria-controls", "aria-label", "tabindex"]) card.removeAttribute(name);
+  }
   ui["plus-one-results"].hidden = false;
 }
 
@@ -1347,6 +1613,10 @@ function recordRoundScore(score) {
   }
   showPlusOneScore(score);
   refreshRoundHistory();
+  if (ui["round-timing"].open) {
+    if (score.timing) drawRoundTiming(score.timing);
+    else ui["round-timing"].close();
+  }
 }
 
 function preparePracticeAudio() {
@@ -1440,7 +1710,9 @@ function advancePlusOne(time) {
   plusOne.played.push(time);
   plusOne.index++;
   if (plusOne.index === plusOne.steps.length) {
-    recordRoundScore(scorePracticeRound(plusOne.steps.slice(plusOne.start), plusOne.played, plusOne.wrongNotes));
+    const steps = plusOne.steps.slice(plusOne.start);
+    recordRoundScore({ ...scorePracticeRound(steps, plusOne.played, plusOne.wrongNotes),
+      timing: fittedRoundTiming(steps, plusOne.played, plusOne.start) });
     playSuccessSound();
     startPlusOneRound(Math.max(0, plusOne.start - 1));
   } else {
@@ -2281,8 +2553,24 @@ ui["round-history"].addEventListener("click", () => {
   }
 });
 
+ui["round-card"].addEventListener("click", openRoundTiming);
+ui["round-timing-relative"].addEventListener("change", () => {
+  timingRelative = ui["round-timing-relative"].checked;
+  setPreference("timing-relative", timingRelative);
+  if (ui["round-timing"].timing) drawRoundTiming(ui["round-timing"].timing);
+});
+addEventListener("resize", () => {
+  if (ui["round-timing"].open && zenStrip) drawRoundTiming(ui["round-timing"].timing);
+});
+ui["round-card"].addEventListener("keydown", (event) => {
+  if ((event.key === "Enter" || event.key === " ") && ui["round-card"].classList.contains("has-timing")) {
+    event.preventDefault();
+    openRoundTiming();
+  }
+});
+
 document.addEventListener("keydown", (event) => {
-  if (ui["round-details"].open) return;
+  if (ui["round-details"].open || ui["round-timing"].open) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const editing = event.target.closest("input, select, [contenteditable]");
   const key = event.key.toLowerCase();
