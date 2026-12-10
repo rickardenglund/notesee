@@ -6,10 +6,12 @@
   <meta name="description" content="Read piano scores by page, focus on a passage in Zen mode, and practice with a MIDI keyboard.">
   <meta name="theme-color" content="#221d28">
   <title>Notesee | Piano score reader</title>
-  <link rel="stylesheet" href="./style.css?v=speed-restart">
+  <link rel="stylesheet" href="./style.css?v=rehearsal-selection">
+  <link rel="stylesheet" href="./piano-visualizer.css?v=pedal-indicators">
   <script defer src="./vendor/opensheetmusicdisplay.min.js"></script>
   <script defer src="./scores.js"></script>
-  <script defer src="./app.js?v=speed-restart"></script>
+  <script defer src="./piano-visualizer.js?v=abstract-effects"></script>
+  <script defer src="./app.js?v=rehearsal-selection"></script>
 </head>
 <body>
   <header class="masthead">
@@ -23,6 +25,8 @@
             <option value="dark">Charcoal</option>
           </select>
         </label>
+        <button id="open-passages" class="outline" type="button" aria-haspopup="dialog" aria-controls="passage-dialog" disabled>Passages</button>
+        <button id="open-visualizer" class="outline" type="button" aria-haspopup="dialog" aria-controls="piano-visualizer">Piano Visualizer</button>
         <button id="open" class="outline" type="button">Open MusicXML</button>
       </div>
       <input id="file" type="file" accept=".musicxml,.xml,.mxl" hidden>
@@ -40,6 +44,20 @@
         <select id="library" disabled></select>
       </label>
     </section>
+
+    <dialog id="passage-dialog" class="round-dialog" aria-labelledby="passage-title">
+      <header class="round-details-header">
+        <h2 id="passage-title">Practice passages</h2>
+        <form method="dialog"><button class="secondary">Close</button></form>
+      </header>
+      <form class="passage-tools" id="passage-form" aria-label="Practice passages">
+        <select id="passages" aria-label="Saved passages" disabled><option value="">Saved passages</option></select>
+        <button type="button" class="secondary" id="delete-passage" disabled>Delete passage</button>
+        <input id="passage-name" aria-label="Passage name" placeholder="Passage name" maxlength="80" disabled>
+        <button class="secondary" id="save-passage" disabled>Save passage</button>
+        <output id="passage-feedback" role="status"></output>
+      </form>
+    </dialog>
 
     <section class="reader" aria-label="Sheet music reader">
       <div class="toolbar">
@@ -80,8 +98,11 @@
         <div id="speed-controls" class="speed-controls" hidden>
           <div class="speed-tempo">
             <label for="speed-tempo">Lower tempo</label>
-            <output id="speed-bpm" for="speed-tempo"></output>
-            <input type="range" id="speed-tempo" min="10" max="100" step="any" value="50">
+            <output id="speed-bpm" for="speed-tempo"><strong id="speed-current-bpm"></strong><span id="speed-target-bpm"></span></output>
+            <div id="speed-tempo-gauge" class="run-gauge tempo-gauge">
+              <span class="run-gauge-needle" aria-hidden="true"></span>
+              <input type="range" id="speed-tempo" min="10" max="100" step="any" value="50">
+            </div>
             <span id="speed-step"></span>
           </div>
           <div class="speed-streak">
@@ -91,7 +112,7 @@
             </div>
             <div class="run-gauge-labels" aria-hidden="true">
               <span>Failed <strong id="speed-failures-value">0/3</strong></span>
-              <span>Perfect <strong id="speed-runs-value">0/3</strong></span>
+              <span>Clean <strong id="speed-runs-value">0/3</strong></span>
             </div>
           </div>
         </div>
@@ -100,6 +121,7 @@
         <div id="score-view">
           <div id="score" class="score-notation"></div>
           <div id="bar-selection" role="group" aria-label="Select bars for practice"></div>
+          <div id="passage-marks" role="group" aria-label="Select a saved passage"></div>
           <div id="selection-handles" hidden>
             <div class="selection-handle" data-edge="start" role="slider" aria-label="Selection start" tabindex="0"></div>
             <div class="selection-handle" data-edge="end" role="slider" aria-label="Selection end" tabindex="0"></div>
@@ -128,7 +150,10 @@
       </section>
       <section id="speed-panel" class="practice-panel" aria-labelledby="speed-title" hidden>
         <div>
-          <h2 id="speed-title">Speed practice</h2>
+          <div class="speed-panel-heading">
+            <h2 id="speed-title">Speed practice</h2>
+            <button type="button" class="secondary" id="speed-issues-button" aria-haspopup="dialog" aria-controls="speed-issues" disabled>Trouble spots (0)</button>
+          </div>
           <p id="speed-status" role="status"></p>
         </div>
         <div class="midi-controls">
@@ -148,6 +173,15 @@
       <section class="history-metric"><h3>Note accuracy</h3><div id="history-accuracy" class="history-plot" aria-label="Note accuracy by round, from 0 to 100" tabindex="0"></div></section>
       <section class="history-metric"><h3>Tempo steadiness</h3><div id="history-steadiness" class="history-plot" aria-label="Tempo steadiness by round, from 0 to 100" tabindex="0"></div></section>
       <section class="history-metric"><h3>Tempo match</h3><div id="history-tempo" class="history-plot" aria-label="Tempo match by round, from 0 to 100" tabindex="0"></div></section>
+    </dialog>
+
+    <dialog id="speed-issues" class="round-dialog" aria-labelledby="speed-issues-title">
+      <header class="round-details-header">
+        <h2 id="speed-issues-title">Trouble spots</h2>
+        <form method="dialog"><button class="secondary" autofocus>Close</button></form>
+      </header>
+      <p class="muted">Red outlines get thicker as errors add up. A wrong note counts twice as much as a timing miss. Chord timing is measured at the chord’s onset.</p>
+      <ul id="speed-issues-list"></ul>
     </dialog>
 
     <dialog id="round-timing" class="round-dialog" aria-labelledby="round-timing-title">
@@ -182,5 +216,25 @@
     </section>
     <footer><span><kbd>←</kbd> <kbd>→</kbd> Change pages</span><a href="https://musetrainer.github.io/library/">Scores from MuseTrainer</a></footer>
   </main>
+  <dialog id="piano-visualizer" aria-labelledby="visualizer-title">
+    <canvas id="visualizer-canvas" aria-hidden="true"></canvas>
+    <header class="visualizer-header">
+      <h2 id="visualizer-title">Piano Visualizer</h2>
+      <div class="visualizer-actions">
+        <select id="visualizer-effect" aria-label="Visual effect">
+          <option value="surface">Folded surface</option>
+          <option value="orbits">Orbits</option>
+          <option value="cascade">Light cascade</option>
+        </select>
+        <p id="visualizer-status" role="status"></p>
+        <span id="visualizer-sustain" class="visualizer-pedal" hidden>Sustain</span>
+        <span id="visualizer-sostenuto" class="visualizer-pedal" hidden>Sostenuto</span>
+        <button id="visualizer-connect" type="button" autofocus>Connect MIDI</button>
+        <form method="dialog"><button type="submit">Close</button></form>
+      </div>
+    </header>
+    <p id="visualizer-prompt" class="visualizer-prompt"></p>
+    <div id="visualizer-notes" class="visualizer-notes" aria-label="Sounding notes"></div>
+  </dialog>
 </body>
 </html>

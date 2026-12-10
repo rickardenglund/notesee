@@ -146,6 +146,77 @@ async function openPage(send, url) {
   };
 }
 
+async function checkSavedPassages({ js, read, click, reload, waitFor, viewport, key }) {
+  await click('.score-bar[data-bar="0"]');
+  await click('.score-bar[data-bar="4"]');
+  assert.deepEqual(await read("selection"), { start: 0, end: 4 });
+  await click("#open-passages");
+  assert.equal(await js('ui["passage-dialog"].open && !ui["passage-name"].disabled && !ui["save-passage"].disabled'), true);
+  await js('ui["passage-name"].value = "Five bars"');
+  await click("#save-passage");
+  assert.deepEqual(await read("passages[0].range"), { start: 0, end: 4 });
+  await click("#open-passages");
+  await click("#delete-passage");
+  await click("#passage-dialog [method=dialog] button");
+  await key("\uE00C");
+  const opening = { start: 0, end: 0, startAt: 0.25, endAt: 0.75 };
+  assert.equal(await js('!ui["passage-name"].disabled && !ui["save-passage"].disabled'), true);
+  await js('ui["passage-name"].value = "Opening"');
+  await click("#open-passages");
+  await click("#save-passage");
+  assert.equal(await js('document.activeElement.matches(".score-bar") && passages.length === 0'), true);
+  await click('.score-bar[data-bar="0"]');
+  assert.deepEqual(await read("selection"), { start: 0, end: 0 });
+  assert.equal(await js('ui["passage-name"].value'), "Opening");
+  await js('selection = ' + JSON.stringify(opening) + '; updateBarSelection()');
+  await click("#open-passages");
+  await click("#save-passage");
+  await js('selection = {start: 0, end: 2}; updateBarSelection()');
+  await click("#open-passages");
+  await click("#save-passage");
+  assert.deepEqual(await read('Array.from(document.querySelectorAll(".rehearsal-mark"), mark => mark.textContent)'), ["A", "B"]);
+  await reload();
+  assert.equal(await js("ui.passages.options.length"), 3);
+  await click('.rehearsal-mark[data-letter="A"]');
+  assert.deepEqual(await read("selection"), opening);
+  await click('.rehearsal-mark[data-letter="B"]');
+  assert.deepEqual(await read("selection"), { start: 0, end: 2 });
+  await click('.score-bar[data-bar="1"]');
+  assert.deepEqual(await read("selection"), { start: 1, end: 1 });
+  await js(`document.querySelector('.rehearsal-mark[data-letter="A"]').focus()`);
+  await key(" ");
+  assert.deepEqual(await read("selection"), opening);
+  await click("#open-passages");
+  await js('ui.passages.value = "A"; ui.passages.dispatchEvent(new Event("change"))');
+  assert.deepEqual(await read("selection"), opening);
+  assert.equal(await js('ui.passages.selectedOptions[0].text.includes("Opening")'), true);
+  for (const [width, height] of [[1000, 720], [360, 640]]) {
+    await viewport(width, height);
+    for (const button of ["zen", "plus-one", "speed"]) {
+      await click("#" + button);
+      assert.equal(await js('document.body.classList.contains("zen-mode") && !ui["passage-form"].getClientRects().length'), true);
+      assert.equal(await js('ui.frame.getBoundingClientRect().width === document.documentElement.clientWidth'), true);
+      await key("\uE00C");
+      await waitFor("!zenMode");
+    }
+  }
+  await click("#open-passages");
+  await js('ui.passages.value = "A"; ui.passages.dispatchEvent(new Event("change"))');
+  await click("#open-passages");
+  assert.deepEqual(await read('[zenMode, ui["passage-dialog"].open, ui["delete-passage"].disabled, ui.passages.value]'), [false,true,false,"A"]);
+  await click("#delete-passage");
+  await click("#passage-dialog [method=dialog] button");
+  assert.equal(await js('document.querySelector(".rehearsal-mark").textContent'), "B");
+  const original = await js("libraryChoice");
+  await js('ui.library.value = "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin"; ui.library.dispatchEvent(new Event("change"))');
+  await waitFor('!loading && libraryChoice === "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin"');
+  assert.equal(await js("ui.passages.options.length"), 1);
+  await js('ui.library.value = ' + JSON.stringify(original) + '; ui.library.dispatchEvent(new Event("change"))');
+  await waitFor("!loading && libraryChoice === " + JSON.stringify(original));
+  assert.equal(await js("ui.passages.options.length"), 2);
+
+}
+
 async function checkScoreHistory({ js, read, key, reload, viewport }) {
   const enter=(start=0, end=0, at='')=>js(`selection={start:${start},end:${end}${at}}; setZenMode(true,true)`);
   await enter();
@@ -335,13 +406,17 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
       Object.defineProperty(event, "timeStamp", { value: time });
       [...inputs][0].dispatchEvent(event);
     };
-    window.speedNotes = (...pitches) => {
-      const time = performance.now() - 200 * (pitches.length - 1);
-      for (const [index, pitch] of pitches.entries()) {
-        speedKey(pitch, true, time + 200 * index);
-        speedKey(pitch, false, time + 200 * index);
+    window.speedNotesAtOffset = (beatOffset, ...pitches) => {
+      for (const pitch of pitches) {
+        const { metronome, steps, index, percent, played } = speedPractice;
+        const { interval } = metronome;
+        const start = played[0] ?? speedBeatOrigin(metronome) + (2 + steps[0].beat % 1 + beatOffset) * interval;
+        const time = start + (steps[index].onset - steps[0].onset) * 100 / percent;
+        speedKey(pitch, true, time);
+        speedKey(pitch, false, time);
       }
     };
+    window.speedNotes = (...pitches) => speedNotesAtOffset(0, ...pitches);
   })()`;
   const waitForRestart = () => waitFor("speedPractice && !speedPractice.waiting && Boolean(speedPractice.metronome)");
   const miss = async (count) => {
@@ -355,12 +430,19 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   await click("#speed");
   assert.equal(await js('ui["speed-panel"].hidden'), false);
   assert.equal(await js('ui["speed-bpm"].value'), "300 / 600 BPM");
-  assert.equal(await js('ui["speed-step"].textContent'), "Next step +60 BPM");
+  assert.equal(await js('ui["speed-step"].textContent'), "Next step +5 BPM");
+  assert.equal(await js('ui["speed-current-bpm"].textContent'), "300");
+  assert.equal(await js('ui["speed-tempo-gauge"].style.getPropertyValue("--tempo-progress")'), "80deg");
+  assert(await js('parseFloat(getComputedStyle(ui["speed-current-bpm"]).fontSize) >= 28'));
+  assert(await js('ui["speed-runs"].getBoundingClientRect().width >= 110'));
   assert.equal(await js('ui["speed-runs-value"].textContent'), "0/3");
   assert.equal(await js('ui["speed-failures-value"].textContent'), "0/3");
+  assert.equal(await js('ui["speed-issues-button"].disabled'), true);
   assert.match(await js('ui["speed-status"].textContent'), /Connect a MIDI keyboard/);
-  assert.equal(await js('ui["speed-tempo"].getBoundingClientRect().bottom < ui.frame.getBoundingClientRect().top'), true);
+  assert.equal(await js('ui["speed-tempo-gauge"].getBoundingClientRect().bottom < ui.frame.getBoundingClientRect().top'), true);
   assert.equal(await js('ui["speed-panel"].getBoundingClientRect().top >= ui.frame.getBoundingClientRect().bottom'), true);
+  await click("#speed-tempo-gauge");
+  assert.equal(await js('ui["speed-bpm"].value'), "300 / 600 BPM");
   await js('ui["speed-connect"].click()');
   await waitFor("inputs.size > 0 && speedMidi.filter(event => event.data[0] === 0x99).length >= 2");
   const midiClicks = await read("speedMidi.filter(event => event.data[0] === 0x99)");
@@ -377,6 +459,10 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
     }
   });
   await js("speedKey(60, true)");
+  assert.equal(await js('ui["speed-issues-button"].textContent'), "Trouble spots (1)");
+  assert.equal(await js('ui.score.querySelectorAll(".speed-issue-note.expected-note").length'), 1);
+  assert.equal(await js('getComputedStyle(ui.score.querySelector(".speed-issue-note")).strokeWidth'), "2.25px");
+  assert.equal(await js('speedIssueSeverity({ wrong: 1, timing: 0 })'), 2 * await js('speedIssueSeverity({ wrong: 0, timing: 1 })'));
   const failureCue = await read("speedMidi.find(event => event.data[1] === 57)");
   assert.deepEqual(failureCue.data, [0x90, 57, 68, 0x90, 48, 68]);
   assert.equal(failureCue.output, midiClicks[0].output);
@@ -386,7 +472,7 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js("speedPractice.waiting && !speedPractice.metronome"), true);
   await js("speedKey(60, false)");
   await sleep(550);
-  await js("speedNotes(69)");
+  await js("speedKey(69, true); speedKey(69, false)");
   await sleep(550);
   assert.equal(await js("speedPractice.waiting && !speedPractice.metronome && speedPractice.index === 0"), true);
   assert.equal(await js('ui["speed-failures-value"].textContent'), "1/3");
@@ -404,9 +490,9 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js(`(() => {
     const scores = ui["plus-one-results"].getBoundingClientRect();
     const controls = ui["speed-controls"].getBoundingClientRect();
-    const slider = ui["speed-tempo"].getBoundingClientRect();
+    const tempoGauge = ui["speed-tempo-gauge"].getBoundingClientRect();
     const gauge = ui["speed-runs"].getBoundingClientRect();
-    return scores.right < controls.left && scores.top === controls.top && slider.right < gauge.left;
+    return scores.right < controls.left && scores.top === controls.top && tempoGauge.right < gauge.left;
   })()`), true);
   assert.deepEqual(await read('["round-overall", "round-accuracy-value", "round-tempo-value"].map(id => ui[id].textContent)'),
     ["75/100", "100", "50"]);
@@ -431,7 +517,7 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   await key("\uE00C");
   assert.equal(await js('!ui["round-timing"].open && zenMode'), true);
   await js("speedNotes(60)");
-  assert.match(await js('ui["speed-status"].textContent'), /Wrong note. · Release the keys and wait one second/);
+  assert.match(await js('ui["speed-status"].textContent'), /^Wrong note: played C4, expected B4 at step 2\. · Release the keys and wait one second/);
   assert.equal(await js('ui["speed-runs-value"].textContent'), "0/3");
   assert.equal(await js('ui["speed-failures-value"].textContent'), "1/3");
   assert.equal(await js('ui["speed-runs"].style.getPropertyValue("--run-angle")'), "-28deg");
@@ -440,21 +526,43 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   await waitForRestart();
   await js("speedNotes(69, 71, 69, 71)");
   assert.equal(await js("speedPractice.percent"), 50);
-  await js("speedTones.length = 0; speedNotes(69, 71)");
-  assert.equal(await js('ui["speed-bpm"].value'), "360 / 600 BPM");
-  assert.equal(await js('ui["speed-runs"].getAttribute("aria-valuenow")'), "3");
+  // Correct notes played off the click break the streak. A small timing deviation still counts.
+  await js("speedNotesAtOffset(0.35, 69, 71)");
+  assert.deepEqual(await read('[...ui.score.querySelectorAll(".speed-issue-note")].map(note => getComputedStyle(note).strokeWidth)'),
+    ["3px", "3px"]);
+  await click("#speed-issues-button");
+  assert.equal(await js('ui["speed-issues"].open'), true);
+  assert.deepEqual(await read('[...ui["speed-issues-list"].children].map(row => [...row.children].map(cell => cell.textContent))'), [
+    ["A4 · Bar 2 · Quarter beat 2", "1 wrong-note error · 1 timing miss"],
+    ["B4 · Bar 2 · Quarter beat 3", "1 wrong-note error · 1 timing miss"],
+  ]);
+  await key("\uE00C");
+  assert.equal(await js('!ui["speed-issues"].open && zenMode'), true);
+  assert.match(await js('ui["speed-status"].textContent'), /Timing was off/);
+  assert.equal(await js('ui["speed-failures-value"].textContent'), "1/3");
+  assert.equal(await js('ui["speed-runs-value"].textContent'), "0/3");
+  assert.equal(await js('ui["speed-bpm"].value'), "300 / 600 BPM");
+  await js("speedNotesAtOffset(0.15, 69, 71, 69, 71)");
+  assert.equal(await js('ui["speed-runs-value"].textContent'), "2/3");
+  await js('window.lastSlowClick = speedTones.filter(tone => tone.frequency === 1400).at(-1).time; speedTones.length = 0; speedNotes(69, 71)');
+  assert.equal(await js('ui["speed-bpm"].value'), "305 / 600 BPM");
+  assert.equal(await js('ui["speed-runs"].getAttribute("aria-valuenow")'), "0");
+  assert.equal(await js('ui["speed-runs"].style.getPropertyValue("--run-angle")'), "0deg");
   await waitFor("speedTones.filter(tone => tone.frequency === 1400).length >= 2");
   const fasterClicks = await read("speedTones.filter(tone => tone.frequency === 1400)");
-  assert(Math.abs(fasterClicks[1].time - fasterClicks[0].time - 60 / 360) < 0.001);
+  assert(Math.abs(fasterClicks[1].time - fasterClicks[0].time - 60 / 305) < 0.001);
+  // The faster tempo starts on a beat of the slower grid instead of right after the last note.
+  const slowBeats = (fasterClicks[0].time - await js("lastSlowClick")) / 0.2;
+  assert(Math.abs(slowBeats - Math.round(slowBeats)) < 0.005, String(slowBeats));
   await miss(2);
-  assert.equal(await js('ui["speed-bpm"].value'), "360 / 600 BPM");
+  assert.equal(await js('ui["speed-bpm"].value'), "305 / 600 BPM");
   assert.equal(await js('ui["speed-failures-value"].textContent'), "2/3");
   await js("speedNotes(69, 71)");
   assert.equal(await js('ui["speed-failures-value"].textContent'), "0/3");
   assert.equal(await js('ui["speed-runs-value"].textContent'), "1/3");
   await miss(1);
   await js("speedNotes(60)");
-  assert.equal(await js('ui["speed-bpm"].value'), "360 / 600 BPM");
+  assert.equal(await js('ui["speed-bpm"].value'), "305 / 600 BPM");
   await reload();
   await waitFor("speedPractice?.waiting && inputs.size > 0");
   await js(instrument);
@@ -463,31 +571,42 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js('ui["speed-failures-value"].textContent'), "2/3");
   await js("speedNotes(60)");
   assert.equal(await js('ui["speed-bpm"].value'), "300 / 600 BPM");
-  assert.equal(await js('ui["speed-step"].textContent'), "Next step +30 BPM");
+  assert.equal(await js('ui["speed-step"].textContent'), "Next step +2.5 BPM");
   assert.match(await js('ui["speed-status"].textContent'), /Back to the previous tempo/);
   assert.equal(await js('ui["speed-runs-value"].textContent'), "0/3");
-  assert.equal(await js('ui["speed-failures-value"].textContent'), "3/3");
-  assert.equal(await js('ui["speed-runs"].getAttribute("aria-valuenow")'), "-3");
+  assert.equal(await js('ui["speed-failures-value"].textContent'), "0/3");
+  assert.equal(await js('ui["speed-runs"].getAttribute("aria-valuenow")'), "0");
+  assert.equal(await js('ui["speed-runs"].style.getPropertyValue("--run-angle")'), "0deg");
   await reload();
   await waitFor("Boolean(speedPractice?.metronome) && inputs.size > 0");
+  assert.equal(await js('ui["speed-issues-button"].textContent'), "Trouble spots (2)");
+  assert.equal(await js('ui.score.querySelectorAll(".speed-issue-note").length'), 2);
   await js(instrument);
   await js("speedNotes(69, 71, 69, 71, 69, 71)");
-  assert.equal(await js('ui["speed-bpm"].value'), "330 / 600 BPM");
-  await miss(3);
+  assert.equal(await js('ui["speed-bpm"].value'), "302.5 / 600 BPM");
+  await js("speedNotesAtOffset(0.35, 69, 71, 69, 71, 69, 71)");
   assert.equal(await js('ui["speed-bpm"].value'), "300 / 600 BPM");
-  assert.equal(await js('ui["speed-step"].textContent'), "Next step +15 BPM");
+  assert.equal(await js('ui["speed-step"].textContent'), "Next step +1.25 BPM");
+  assert.equal(await js('ui["speed-runs"].getAttribute("aria-valuenow")'), "0");
   await js("speedNotes(69, 71, 69, 71, 69, 71)");
-  assert.equal(await js('ui["speed-bpm"].value'), "315 / 600 BPM");
-  assert.equal(await js('ui["speed-tempo"].value'), "52.5");
-  await js("for (let run = 0; run < 18; run++) speedNotes(69, 71)");
+  assert.equal(await js('ui["speed-bpm"].value'), "301.25 / 600 BPM");
+  assert(Math.abs(await js('ui["speed-tempo"].valueAsNumber') - 301.25 / 6) < 0.0001);
+  await js("speedPractice.percent = 99.5; stopSpeedMetronome(); startSpeedMetronome(); updateMidiStatus()");
+  assert.equal(await js('ui["speed-step"].textContent'), "Next step +3 BPM");
+  await js("for (let run = 0; run < 6; run++) speedNotes(69, 71)");
   assert.equal(await js('ui["speed-bpm"].value'), "600 / 600 BPM");
   assert.equal(await js('ui["speed-runs-value"].textContent'), "3/3");
+  assert.equal(await js('ui["speed-tempo-gauge"].style.getPropertyValue("--tempo-progress")'), "180deg");
+  await click("#speed-tempo-gauge");
+  assert(Math.abs(await js("speedPractice.percent") - 55) <= 1);
+  assert.equal(await js('ui["speed-tempo-gauge"].style.getPropertyValue("--tempo-preview")'), "");
+  assert.equal(await js('ui["speed-runs-value"].textContent'), "0/3");
   await js('ui["speed-tempo"].value = "50"; ui["speed-tempo"].dispatchEvent(new Event("input"))');
   await miss(2);
   assert.equal(await js('ui["speed-bpm"].value'), "300 / 600 BPM");
   await miss(1);
-  assert.equal(await js('ui["speed-bpm"].value'), "240 / 600 BPM");
-  assert.equal(await js('ui["speed-step"].textContent'), "Next step +30 BPM");
+  assert.equal(await js('ui["speed-bpm"].value'), "295 / 600 BPM");
+  assert.equal(await js('ui["speed-step"].textContent'), "Next step +2.5 BPM");
   assert.match(await js('ui["speed-status"].textContent'), /Starting tempo lowered/);
   await js('ui["speed-tempo"].focus()');
   await key("\uE011");
@@ -515,18 +634,28 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js('ui["speed-runs-value"].textContent'), "1/3");
   assert.deepEqual(await read("expected"), [71]);
   assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), savedScoreCount);
-  await viewport(360, 740);
-  const mobile = await read(`({
-    controls: ui["speed-controls"].getBoundingClientRect(),
-    footer: ui["speed-panel"].getBoundingClientRect(),
-    frame: ui.frame.getBoundingClientRect(),
-    width: innerWidth, height: innerHeight,
-  })`);
-  assert(mobile.controls.right <= mobile.width && mobile.controls.bottom <= mobile.frame.top &&
-    mobile.frame.height > 0 && mobile.frame.bottom <= mobile.footer.top + 0.1 &&
-    Math.abs(mobile.footer.bottom - mobile.height) < 0.1, JSON.stringify(mobile));
-  await js("speedNotes(71, 69, 71)");
-  assert.equal(await js('ui["speed-bpm"].value'), "120 / 600 BPM");
+  for (const width of [360, 320]) {
+    await viewport(width, 740);
+    const mobile = await read(`({
+      controls: ui["speed-controls"].getBoundingClientRect(),
+      bpm: ui["speed-target-bpm"].getBoundingClientRect(),
+      tempoGauge: ui["speed-tempo-gauge"].getBoundingClientRect(),
+      gauge: ui["speed-runs"].getBoundingClientRect(),
+      footer: ui["speed-panel"].getBoundingClientRect(),
+      frame: ui.frame.getBoundingClientRect(),
+      width: innerWidth, height: innerHeight,
+    })`);
+    assert(mobile.controls.right <= mobile.width && mobile.controls.bottom <= mobile.frame.top &&
+      mobile.bpm.right <= mobile.gauge.left && mobile.tempoGauge.right <= mobile.gauge.left &&
+      mobile.tempoGauge.width === mobile.gauge.width && mobile.frame.height > 0 &&
+      mobile.frame.bottom <= mobile.footer.top + 0.1 &&
+      Math.abs(mobile.footer.bottom - mobile.height) < 0.1, JSON.stringify(mobile));
+  }
+  await js("speedNotes(71)");
+  assert.match(await js('ui["speed-status"].textContent'), /Repeat this run with the metronome/);
+  assert.equal(await js('ui["speed-runs-value"].textContent'), "1/3");
+  await js("speedNotes(69, 71, 69, 71)");
+  assert.equal(await js('ui["speed-bpm"].value'), "65 / 600 BPM");
   await waitFor("speedMidi.some(event => event.data[0] === 0x99)");
   await js('ui["speed-connect"].click()');
   assert.equal(await js("speedPractice.metronome === undefined && speedPractice.clicks.size === 0"), true);
@@ -537,12 +666,84 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   await key("\uE00C");
   assert.equal(await js('ui["speed-panel"].hidden && document.activeElement === ui.speed'), true);
   assert.equal(await js("exitingSpeedRound.metronome === undefined && exitingSpeedRound.clicks.size === 0"), true);
+  assert.equal(await js('ui.score.querySelectorAll(".speed-issue-note").length'), 0);
+  await click("#speed");
+  assert.equal(await js('ui["speed-issues-button"].textContent'), "Trouble spots (2)");
+  await key("\uE00C");
   await click("#plus-one");
   await key("\uE012");
-  assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), savedScoreCount + 2);
+  assert.equal(await js('ui["history-overall"].querySelectorAll(".history-point").length'), savedScoreCount + 3);
   await key("\uE00C");
   await reload();
   assert.equal(await js("Boolean(speedPractice)"), false);
+}
+
+async function checkPianoVisualizer({ js, read, click, key, viewport, waitFor }) {
+  await viewport(1100, 760);
+  await click("#open-visualizer");
+  assert.equal(await js('ui["piano-visualizer"].open && !selection'), true);
+  assert.match(await js('ui["visualizer-prompt"].textContent'), /Connect a MIDI keyboard/);
+  await click("#visualizer-connect");
+  await waitFor('inputs.size > 0 && ui["visualizer-status"].dataset.connected === "true"');
+  await waitFor('ui["visualizer-canvas"].width >= 1100');
+  assert.equal(await js('ui["visualizer-prompt"].textContent'), "Play something");
+  await js(`window.liveMidi = (...bytes) => [...inputs][0].dispatchEvent(new MIDIMessageEvent("midimessage", {
+    data: Uint8Array.from(bytes),
+  }))`);
+  const active = () => read('[...ui["visualizer-notes"].children].map(label => label.textContent)');
+  await js(`window.scoreCursor = practice.CurrentMeasureIndex;
+    window.idlePiano = ui["visualizer-canvas"].toDataURL();
+    liveMidi(0x90, 60, 110); liveMidi(0x90, 64, 80); liveMidi(0x90, 67, 55)`);
+  assert.deepEqual(await active(), ["C4", "E4", "G4"]);
+  assert.deepEqual(await read("visualizer.trails.map(({ pitch, released }) => [pitch, released === undefined])"),
+    [[60, true], [64, true], [67, true]]);
+  assert.equal(await js('ui["visualizer-prompt"].hidden && visualizer.sparks.length > 0 && scoreCursor === practice.CurrentMeasureIndex'), true);
+  await waitFor('ui["visualizer-canvas"].toDataURL() !== idlePiano');
+  await js("liveMidi(0xb0, 64, 127); liveMidi(0x80, 60, 0); liveMidi(0x90, 64, 0)");
+  assert.deepEqual(await active(), ["C4", "E4", "G4"]);
+  await js("liveMidi(0xb0, 64, 0)");
+  assert.deepEqual(await active(), ["G4"]);
+  assert.deepEqual(await read("visualizer.trails.map(({ pitch, released }) => [pitch, released === undefined])"),
+    [[60, false], [64, false], [67, true]]);
+  const frames = new Set();
+  for (const effect of ["surface", "orbits", "cascade"]) {
+    await js(`byId("visualizer-effect").value = "${effect}";
+      byId("visualizer-effect").dispatchEvent(new Event("change"));`);
+    await js("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    frames.add(await js('ui["visualizer-canvas"].toDataURL()'));
+    assert.deepEqual(await active(), ["G4"]);
+  }
+  assert.equal(frames.size, 3);
+  await js(`  liveMidi(0xb0, 66, 64); liveMidi(0x80, 67, 0); liveMidi(0x90, 72, 90); liveMidi(0xb0, 66, 127); liveMidi(0x80, 72, 0)`);
+  assert.deepEqual(await active(), ["G4"]);
+  assert.equal(await js('!ui["visualizer-sostenuto"].hidden && ui["visualizer-sustain"].hidden'), true);
+  assert.equal(await js("visualizer.trails.find(trail => trail.pitch === 67).released === undefined"), true);
+  await js("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  await js("liveMidi(0xb0, 64, 127); liveMidi(0x90, 72, 90); liveMidi(0x80, 72, 0); liveMidi(0xb0, 64, 0)");
+  assert.deepEqual(await active(), ["G4"]);
+  await js("liveMidi(0xb0, 66, 63)");
+  assert.deepEqual(await active(), []);
+  assert.equal(await js('ui["visualizer-sostenuto"].hidden'), true);
+  assert.equal(await js("visualizer.trails.length > 0 && visualizer.trails.every(trail => trail.released !== undefined)"), true);
+  await waitFor("visualizer.trails.length === 0");
+  await js(`window.motionSetting = visualizer.reducedMotion;
+    visualizer.reducedMotion = { matches: true };
+    window.idlePiano = ui["visualizer-canvas"].toDataURL();
+    liveMidi(0x90, 60, 110); liveMidi(0x80, 60, 0)`);
+  assert.equal(await js("visualizer.trails.length === 1 && visualizer.sparks.length === 0"), true);
+  await waitFor('ui["visualizer-canvas"].toDataURL() !== idlePiano');
+  await js("visualizer.reducedMotion = motionSetting");
+  await js("liveMidi(0xb0, 64, 127); liveMidi(0x90, 72, 90); liveMidi(0x80, 72, 0); liveMidi(0xb0, 66, 127); liveMidi(0xb0, 64, 0)");
+  assert.deepEqual(await active(), []);
+  await js("liveMidi(0xb0, 66, 0); liveMidi(0x90, 67, 90)");
+  await viewport(360, 640);
+  assert.equal(await js('ui["visualizer-canvas"].getBoundingClientRect().width === innerWidth'), true);
+  assert.equal(await js('ui["visualizer-connect"].getBoundingClientRect().right <= innerWidth'), true);
+  await click("#visualizer-connect");
+  assert.deepEqual(await active(), []);
+  await key("\uE00C");
+  await waitFor('!ui["piano-visualizer"].open && !visualizer.running');
+  assert.equal(await js('document.activeElement === ui["open-visualizer"] && visualizer.frame === undefined'), true);
 }
 
 try {
@@ -562,6 +763,8 @@ try {
   const send = webdriver();
   await send("session.new", { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
   for (const [name, check] of [
+    ["Saved practice passages, rehearsal marks, and arrangement isolation", checkSavedPassages],
+    ["Piano Visualizer live MIDI, note trails, pedals, and independent layout", checkPianoVisualizer],
     ["Score history, colors, modal, and session isolation", checkScoreHistory],
     ["MIDI playback, repeats, sustain, Zen, and +1", checkMidiAndPractice],
     ["Speed practice tempo, clean-run streak, failure cue, and MIDI lifecycle", checkSpeedPractice],

@@ -6,12 +6,17 @@ const ui = Object.fromEntries([
   "play", "midi-output", "midi-playback-status", "sustain", "bar-selection", "selection-status",
   "plus-one", "plus-one-panel", "plus-one-status", "plus-one-connect", "plus-one-restart",
   "plus-one-add", "plus-one-remove",
-  "speed", "speed-panel", "speed-status", "speed-connect", "speed-tempo", "speed-bpm", "speed-output",
+  "speed", "speed-panel", "speed-status", "speed-connect", "speed-tempo", "speed-bpm", "speed-current-bpm",
+  "speed-target-bpm", "speed-output",
+  "speed-tempo-gauge",
   "practice-summary", "speed-controls", "speed-step", "speed-runs", "speed-runs-value", "speed-failures-value",
+  "speed-issues-button", "speed-issues", "speed-issues-list",
   "plus-one-results", "round-overall", "round-accuracy", "round-accuracy-value",
   "round-steadiness", "round-steadiness-value", "round-tempo", "round-tempo-value",
   "round-card", "round-history", "round-details", "round-timing", "round-timing-summary", "round-timing-relative", "round-timing-score", "history-length", "history-overall", "history-accuracy", "history-steadiness", "history-tempo",
-  "selection-handles",
+  "selection-handles", "passage-marks", "open-passages", "passage-dialog", "passages", "save-passage", "delete-passage", "passage-form", "passage-name", "passage-feedback",
+  "open-visualizer", "piano-visualizer", "visualizer-canvas", "visualizer-connect", "visualizer-status",
+  "visualizer-prompt", "visualizer-notes", "visualizer-sustain", "visualizer-sostenuto",
 ].map((id) => [id, byId(id)]));
 
 function starterScore(key) {
@@ -97,9 +102,11 @@ const selectionBars = new Map();
 let loading = false;
 let libraryChoice = "Bach_Minuet_in_G_Major_BWV_Anh._114";
 let scoreIdentity;
+let passages = [];
 const sessionScores = new Map();
+const sessionSpeedIssues = new Map();
 const scoreMetrics = ["accuracy", "steadiness", "tempo"];
-const speedTempoStep = 10;
+const speedTempoStepBpm = 5;
 // Metronome Click in the General MIDI drum kit, played on channel 10.
 const metronomeNote = 33;
 let timingRelative = getPreference("timing-relative") === "true";
@@ -122,6 +129,8 @@ let normalScroll;
 const inputs = new Set();
 const pressed = new Map();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const visualizer = new PianoVisualizer(ui["visualizer-canvas"], ui["visualizer-notes"], ui["visualizer-prompt"],
+  { sustain: ui["visualizer-sustain"], sostenuto: ui["visualizer-sostenuto"] }, noteName, reducedMotion);
 const signatureClasses = ["vf-clef", "vf-keysignature", "vf-timesignature"];
 const signatureSelector = signatureClasses.map((name) => "." + name).join(", ");
 
@@ -136,6 +145,7 @@ function updateControls() {
   const ready = Boolean(renderer) && !loading;
   ui.open.disabled = loading;
   ui.library.disabled = loading;
+  updatePassageControls();
   ui.zen.disabled = !ready || !selection;
   ui["plus-one"].disabled = ui.zen.disabled;
   ui.speed.disabled = ui.zen.disabled;
@@ -175,7 +185,7 @@ function render(direction = 0) {
   if (pageIndex < 0) pageIndex = 0;
   first = pages[pageIndex].start;
   for (const [index, page] of pages.entries()) page.element.hidden = index !== pageIndex;
-  if (selection && (selection.start < first || selection.end > last())) {
+  if (selection && (selection.end < first || selection.start > last())) {
     selection = undefined;
     selectionAnchor = undefined;
   }
@@ -233,6 +243,7 @@ function buildBarSelection() {
     buttons.push(button);
   }
   overlay.replaceChildren(...buttons);
+  drawPassageMarks();
   // The overlays can be rebuilt during a resize while the pointer is still held.
   if (barDrag && (!selectionBars.has(barDrag.start) || !selectionBars.has(barDrag.end))) barDrag = undefined;
   if (edgeDrag && (!selection || !selectionBars.has(edgeDrag.range.start) || !selectionBars.has(edgeDrag.range.end))) {
@@ -377,6 +388,7 @@ function updateBarSelection() {
     button.style.setProperty("--trim-left", (trims.get(index)?.start ?? 0) + "px");
     button.style.setProperty("--trim-right", (trims.get(index)?.end ?? 0) + "px");
   }
+  updatePassageControls();
   ui.zen.disabled = loading || !selection;
   ui["plus-one"].disabled = ui.zen.disabled;
   ui.speed.disabled = ui.zen.disabled;
@@ -384,6 +396,138 @@ function updateBarSelection() {
     : "Drag across bars or choose the first and last bar.";
   if (ui["selection-status"].textContent !== message) ui["selection-status"].textContent = message;
 }
+
+function rehearsalLetter(index) {
+  let label = "";
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
+    label = String.fromCharCode(65 + (n - 1) % 26) + label;
+  }
+  return label;
+}
+
+function readPassages() {
+  const saved = JSON.parse(localStorage.getItem("notesee-passages:" + scoreIdentity) || "[]");
+  return saved.filter(({ name, letter, range }) => typeof name === "string" && /^[A-Z]+$/.test(letter)
+    && range && Number.isInteger(range.start) && Number.isInteger(range.end)
+    && range.start >= 0 && range.end >= range.start && range.end < measures.length);
+}
+
+function drawPassageMarks() {
+  const groups = new Map();
+  for (const { letter, name, range } of passages) {
+    const box = selectionBars.get(range.start);
+    if (!box) continue;
+    let group = groups.get(range.start);
+    if (!group) {
+      group = document.createElement("div");
+      group.className = "rehearsal-letters";
+      group.style.left = (box.left + 3) + "px";
+      group.style.top = box.top + "px";
+      groups.set(range.start, group);
+    }
+    const mark = document.createElement("button");
+    mark.type = "button";
+    mark.className = "rehearsal-mark";
+    mark.dataset.letter = letter;
+    mark.textContent = letter;
+    mark.title = letter + " — " + name;
+    mark.setAttribute("aria-label", "Select passage " + mark.title);
+    group.append(mark);
+  }
+  ui["passage-marks"].replaceChildren(...groups.values());
+}
+
+function updatePassageControls() {
+  const disabled = loading || !scoreIdentity;
+  const match = selection && passages.find(({ range }) =>
+    ["start", "end", "startAt", "endAt"].every(key => range[key] === selection[key]));
+  ui.passages.value = match?.letter || "";
+  ui["open-passages"].disabled = disabled;
+  ui.passages.disabled = disabled || !passages.length;
+  ui["delete-passage"].disabled = disabled || !match;
+  ui["save-passage"].disabled = ui["passage-name"].disabled = disabled;
+  ui["passage-name"].placeholder = selection ? barRange(selection.start, selection.end) : "Passage name";
+}
+
+function refreshPassages() {
+  try {
+    passages = readPassages();
+  } catch {
+    passages = [];
+  }
+  ui.passages.replaceChildren(new Option("Saved passages", ""), ...passages.map(({ letter, name, range }) => {
+    const bars = barRange(range.start, range.end);
+    return new Option(letter + " — " + name + (name === bars ? "" : " · " + bars), letter);
+  }));
+  drawPassageMarks();
+  updatePassageControls();
+}
+
+function editPassages(remove) {
+  if (loading || !scoreIdentity) return;
+  const feedback = ui["passage-feedback"];
+  if (!selection) {
+    ui["passage-dialog"].close();
+    ui["selection-status"].textContent = "Choose the first and last bar on the score, then click Save passage.";
+    ui["bar-selection"].querySelector(".score-bar")?.focus();
+    return;
+  }
+  try {
+    const saved = readPassages();
+    const letter = ui.passages.value;
+    if (remove) {
+      const index = saved.findIndex(passage => passage.letter === letter);
+      if (index < 0) return refreshPassages();
+      saved.splice(index, 1);
+    } else {
+      if (saved.some(({ range }) => ["start", "end", "startAt", "endAt"].every(key => range[key] === selection[key]))) {
+        feedback.value = "This selection is already saved.";
+        return;
+      }
+      let index = 0;
+      while (saved.some(passage => passage.letter === rehearsalLetter(index))) index++;
+      const name = ui["passage-name"].value.trim() || barRange(selection.start, selection.end);
+      saved.push({ letter: rehearsalLetter(index), name, range: { ...selection } });
+    }
+    localStorage.setItem("notesee-passages:" + scoreIdentity, JSON.stringify(saved));
+    ui["passage-name"].value = "";
+    refreshPassages();
+    if (!remove) ui["passage-dialog"].close();
+    feedback.value = remove ? "Passage deleted." : "Passage saved.";
+  } catch {
+    feedback.value = "Could not store passages in this browser.";
+  }
+}
+
+ui["open-passages"].addEventListener("click", () => ui["passage-dialog"].showModal());
+ui["passage-form"].addEventListener("submit", event => {
+  event.preventDefault();
+  editPassages(false);
+});
+ui["delete-passage"].addEventListener("click", () => editPassages(true));
+function selectPassage(letter) {
+  const passage = passages.find(passage => passage.letter === letter);
+  if (!passage || loading || zenMode) return;
+  selectionAnchor = undefined;
+  selection = { ...passage.range };
+  ui["passage-feedback"].value = "";
+  if (ui["passage-dialog"].open) {
+    ui["passage-dialog"].close();
+    goToBar(selection.start);
+    ui["bar-selection"].querySelector('.score-bar[aria-pressed="true"]')?.focus();
+  } else {
+    updateBarSelection();
+  }
+}
+
+ui.passages.addEventListener("change", () => selectPassage(ui.passages.value));
+ui["passage-marks"].addEventListener("click", event => {
+  const mark = event.target.closest(".rehearsal-mark");
+  if (mark) selectPassage(mark.dataset.letter);
+});
+window.addEventListener("storage", event => {
+  if (scoreIdentity && (event.key === null || event.key === "notesee-passages:" + scoreIdentity)) refreshPassages();
+});
 
 function chooseBar(index) {
   selection = orderedBars(selectionAnchor ?? index, index);
@@ -668,6 +812,18 @@ function drawCursor() {
   if (round) {
     renderer.cursor.hide();
     round.noteheads ??= scoreNoteheads(selection.start, selection.end);
+    if (round === speedPractice && round.issuesChanged) {
+      for (const issue of round.issues.values()) {
+        const { index, pitch } = issue;
+        for (const note of round.steps[index].notes) {
+          if (midiPitch(note) !== pitch) continue;
+          const head = round.noteheads.get(note);
+          head?.classList.add("speed-issue-note");
+          head?.style.setProperty("--speed-issue-level", Math.min(4, speedIssueSeverity(issue)));
+        }
+      }
+      round.issuesChanged = false;
+    }
     for (const head of round.marked) head.classList.remove("expected-note");
     const notes = round.steps[round.index]?.notes ?? [];
     round.marked = notes.map((note) => round.noteheads.get(note)).filter(Boolean);
@@ -746,6 +902,9 @@ async function loadScore(source, metadata, choice) {
     drawCursor();
     rememberScore(source, choice, candidate);
     scoreIdentity = identity;
+    ui["passage-name"].value = "";
+    ui["passage-feedback"].value = "";
+    refreshPassages();
   } catch (error) {
     console.error(error);
     if (stage.isConnected) stage.replaceWith(oldStage);
@@ -887,11 +1046,12 @@ function enterSpeedPractice(saved) {
     target: tempos[0].bpm,
     percent,
     previousTempos,
-    retryIncrease: Number.isFinite(saved?.retryIncrease) && saved.retryIncrease > 0 && saved.retryIncrease <= speedTempoStep
+    retryIncrease: Number.isFinite(saved?.retryIncrease) && saved.retryIncrease > 0
       ? saved.retryIncrease : undefined,
-    streak: Number.isInteger(saved?.streak) && saved.streak >= 0 && saved.streak <= 3 ? saved.streak : 0,
+    // Older sessions counted correct notes alone toward advancement.
+    streak: Number.isInteger(saved?.timedStreak) && saved.timedStreak >= 0 && saved.timedStreak <= 3 ? saved.timedStreak : 0,
     failures: Number.isInteger(saved?.failures) && saved.failures >= 0 && saved.failures <= 3 ? saved.failures : 0,
-    advanced: saved?.advanced === true,
+    advanced: saved?.timedStreak === 0 && saved.advanced === true,
     waiting: saved?.waiting === true,
     held: new Map(),
     start: 0,
@@ -905,6 +1065,8 @@ function enterSpeedPractice(saved) {
     clicks: new Set(),
     historyKey,
     scores: readRoundHistory(historyKey),
+    issues: readSpeedIssues(historyKey, steps),
+    issuesChanged: true,
   };
   setZenMode(true);
   syncSpeedMidi();
@@ -934,15 +1096,26 @@ function speedMidiOutput() {
   return access?.outputs.get(ui["speed-output"].value);
 }
 
-function startSpeedMetronome() {
+function nextSpeedBeat(metronome) {
+  const now = metronome.output ? performance.now() : practiceAudio.currentTime * 1000;
+  return metronome.firstBeat + Math.ceil((now - metronome.firstBeat) / metronome.interval) * metronome.interval;
+}
+
+function speedTempoIncrease({ target, percent, retryIncrease }) {
+  return Math.min(100 - percent, retryIncrease ?? Infinity, speedTempoStepBpm * 100 / target);
+}
+
+function startSpeedMetronome(continueAt) {
   const round = speedPractice;
   if (!round?.steps.length || !inputs.size || round.waiting || round.metronome) return;
   const output = speedMidiOutput();
   if (!output && !practiceAudio) return;
+  // Notes already played belong to a different click grid.
+  round.timingInterrupted = round.index > 0;
   const bpm = round.target * round.percent / 100;
   const interval = 60000 / bpm;
   const clock = () => output ? performance.now() : practiceAudio.currentTime * 1000;
-  let nextBeat = clock() + 20;
+  let nextBeat = continueAt ?? clock() + 20;
   // MIDI clock lets the piano's own metronome keep time while the beats stay on a grid the page knows.
   const metronome = { output, interval, firstBeat: nextBeat };
   round.metronome = metronome;
@@ -1018,25 +1191,55 @@ function lowerSpeedTempo() {
   speedPractice.index = 0;
   speedPractice.played = [];
   speedPractice.failure = undefined;
+  speedPractice.mistake = undefined;
   stopSpeedMetronome();
   startSpeedMetronome();
   showRoundStep(speedPractice);
 }
 
-function restartSpeedRound() {
+function speedTempoAngle(percent) {
+  const { min, max } = ui["speed-tempo"];
+  return 180 * (percent - Number(min)) / (Number(max) - Number(min)) + "deg";
+}
+
+function speedTempoAtPointer(event) {
+  const { left, width, bottom } = event.currentTarget.getBoundingClientRect();
+  const angle = Math.atan2(Math.max(0, bottom - event.clientY), left + width / 2 - event.clientX);
+  const { min, max } = ui["speed-tempo"];
+  const percent = Number(min) + (Number(max) - Number(min)) * angle / Math.PI;
+  return Math.min(percent, speedPractice.percent);
+}
+
+function previewSpeedTempo(event) {
+  const gauge = event.currentTarget;
+  if (!speedPractice || !gauge.hasPointerCapture(event.pointerId)) return;
+  gauge.style.setProperty("--tempo-preview", speedTempoAngle(speedTempoAtPointer(event)));
+}
+
+function restartSpeedRound(pitch, pressedNotes) {
   const round = speedPractice;
+  round.mistake = { played: pitch, expected: round.steps[round.index]?.pitches ?? [], step: round.index + 1 };
+  const missing = round.mistake.expected.filter((expectedPitch) => !pressedNotes.has(expectedPitch));
+  addSpeedIssues(round, round.index, missing, "wrong");
+  saveSpeedIssues(round);
   stopSpeedMetronome();
   const pitches = [57, 48];
   if (!playPracticeMidiCue(pitches, 68, speedMidiOutput() ?? null)) playPracticeTones(pitches, 0.09);
   round.index = 0;
   round.played = [];
+  round.waiting = true;
+  failSpeedRound(round, "wrong-note");
+  waitForSpeedQuiet();
+  showRoundStep(round);
+}
+
+function failSpeedRound(round, failure) {
   round.streak = 0;
   round.advanced = false;
-  round.waiting = true;
-  round.failure = "wrong-note";
+  round.failure = failure;
   round.failures = Math.min(3, round.failures + 1);
   const previous = round.previousTempos.at(-1);
-  const lower = previous ?? Math.max(10, round.percent - speedTempoStep);
+  const lower = previous ?? Math.max(10, round.percent - speedTempoStepBpm * 100 / round.target);
   if (round.failures === 3 && lower < round.percent) {
     round.failures = 0;
     round.previousTempos.pop();
@@ -1044,8 +1247,6 @@ function restartSpeedRound() {
     round.percent = lower;
     round.failure = previous === undefined ? "starting-tempo-lowered" : "tempo-lowered";
   }
-  waitForSpeedQuiet();
-  showRoundStep(round);
 }
 
 function stopSpeedWait() {
@@ -1090,23 +1291,41 @@ function trackSpeedKeys(input, status, pitch, noteOn) {
 function advanceSpeedRound(time) {
   const round = speedPractice;
   round.failure = undefined;
+  round.mistake = undefined;
   round.advanced = false;
   round.played.push(time);
   round.index++;
   if (round.index === round.steps.length) {
-    recordRoundScore({ ...scorePracticeRound(round.steps, round.played, 0), timing: speedRoundTiming(round) });
+    const timing = round.timingInterrupted ? undefined : speedRoundTiming(round);
+    const timingMisses = timing?.offsets.flatMap((offset, index) =>
+      timingBand(offset, timing.interval) === "red" ? [index] : []);
+    recordRoundScore({ ...scorePracticeRound(round.steps, round.played, 0), timing });
     round.index = 0;
     round.played = [];
-    round.failures = 0;
-    round.streak = Math.min(3, round.streak + 1);
-    if (round.streak === 3 && round.percent < 100) {
-      round.previousTempos.push(round.percent);
-      round.percent = Math.min(100, round.percent + (round.retryIncrease ?? speedTempoStep));
-      round.retryIncrease = undefined;
-      round.streak = 0;
-      round.advanced = true;
+    round.timingInterrupted = false;
+    const previous = round.percent;
+    if (!timing) {
+      round.failure = "timing-unavailable";
+    } else if (timingMisses.length) {
+      for (const index of timingMisses) addSpeedIssues(round, index, round.steps[index].pitches, "timing");
+      saveSpeedIssues(round);
+      failSpeedRound(round, "timing-off");
+    } else {
+      round.failures = 0;
+      round.streak = Math.min(3, round.streak + 1);
+      if (round.streak === 3 && round.percent < 100) {
+        round.previousTempos.push(round.percent);
+        round.percent = Math.min(100, round.percent + speedTempoIncrease(round));
+        round.retryIncrease = undefined;
+        round.streak = 0;
+        round.advanced = true;
+      }
+    }
+    if (round.percent !== previous) {
+      // Start the new tempo on the click the player is already expecting.
+      const continueAt = round.metronome && nextSpeedBeat(round.metronome);
       stopSpeedMetronome();
-      startSpeedMetronome();
+      startSpeedMetronome(continueAt);
     }
   }
   showRoundStep(round);
@@ -1409,7 +1628,7 @@ function saveActivePractice() {
         failure, outputId, reconnect } = speedPractice;
       const now = pausedAt ?? performance.now();
       sessionStorage.setItem("notesee-active-practice", JSON.stringify({
-        mode: "speed", scoreIdentity, selection, percent, previousTempos, retryIncrease, streak, failures, advanced, waiting,
+        mode: "speed", scoreIdentity, selection, percent, previousTempos, retryIncrease, timedStreak: streak, failures, advanced, waiting,
         index, failure, outputId,
         played: played.map((time) => time - now),
         connected: Boolean(access) || reconnect,
@@ -1433,7 +1652,7 @@ function restoreActivePractice() {
   if (!saved || saved.scoreIdentity !== scoreIdentity || !saved.selection) return;
   const { start, end } = saved.selection;
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= measures.length) return;
-  if (pageForBar(start) < 0 || pageForBar(start) !== pageForBar(end)) return;
+  if (pageForBar(start) < 0) return;
   first = start;
   selection = saved.selection;
   if (saved.mode === "speed") enterSpeedPractice(saved);
@@ -1496,6 +1715,67 @@ function readRoundHistory(key) {
     sessionScores.set(key, scores);
   }
   return sessionScores.get(key);
+}
+
+function readSpeedIssues(key, steps) {
+  if (sessionSpeedIssues.has(key)) return sessionSpeedIssues.get(key);
+  const issues = new Map();
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("notesee-speed-issues:" + key));
+    if (Array.isArray(saved)) {
+      for (const issue of saved) {
+        if (!issue || !Number.isInteger(issue.index) || !steps[issue.index]?.pitches.includes(issue.pitch) ||
+            !Number.isInteger(issue.wrong) || issue.wrong < 0 ||
+            !Number.isInteger(issue.timing) || issue.timing < 0 || !issue.wrong && !issue.timing) continue;
+        issues.set(issue.index + ":" + issue.pitch, issue);
+      }
+    }
+  } catch {
+    // The current page can still keep trouble spots in memory.
+  }
+  sessionSpeedIssues.set(key, issues);
+  return issues;
+}
+
+function addSpeedIssues(round, index, pitches, kind) {
+  for (const pitch of pitches) {
+    const key = index + ":" + pitch;
+    const issue = round.issues.get(key) ?? { index, pitch, wrong: 0, timing: 0 };
+    issue[kind]++;
+    round.issues.set(key, issue);
+  }
+  round.issuesChanged = true;
+}
+
+function saveSpeedIssues(round) {
+  try {
+    sessionStorage.setItem("notesee-speed-issues:" + round.historyKey, JSON.stringify([...round.issues.values()]));
+  } catch {
+    // Keep counting during practice when storage is unavailable.
+  }
+  if (ui["speed-issues"].open) showSpeedIssues(round);
+}
+
+function speedIssueSeverity({ wrong, timing }) {
+  return 2 * wrong + timing;
+}
+
+function showSpeedIssues(round) {
+  const issues = [...round.issues.values()].sort((a, b) =>
+    speedIssueSeverity(b) - speedIssueSeverity(a) || b.wrong - a.wrong || a.index - b.index || a.pitch - b.pitch);
+  const rows = issues.map(({ index, pitch, wrong, timing }) => {
+    const step = round.steps[index];
+    const location = document.createElement("strong");
+    location.textContent = noteName(pitch) + " · Bar " + shownBar(step.bar) + " · Quarter beat " +
+      (1 + step.beat).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const counts = document.createElement("span");
+    counts.textContent = [wrong && (wrong + (wrong === 1 ? " wrong-note error" : " wrong-note errors")),
+      timing && (timing + (timing === 1 ? " timing miss" : " timing misses"))].filter(Boolean).join(" · ");
+    const row = document.createElement("li");
+    row.append(location, counts);
+    return row;
+  });
+  ui["speed-issues-list"].replaceChildren(...rows);
 }
 
 function practiceHistoryKey() {
@@ -1732,6 +2012,15 @@ function midiPitch(note) {
 function updateMidiStatus() {
   ui.connect.disabled = loading || !renderer || connecting;
   ui.connect.textContent = connecting ? "Connecting…" : access ? "Disconnect MIDI" : "Connect MIDI";
+  if (ui["piano-visualizer"].open) {
+    ui["visualizer-connect"].disabled = connecting;
+    ui["visualizer-connect"].textContent = ui.connect.textContent;
+    ui["visualizer-status"].dataset.connected = Boolean(inputs.size);
+    ui["visualizer-status"].textContent = midiMessage || (inputs.size
+      ? [...inputs].map((input) => input.name || "MIDI keyboard").join(", ")
+      : access ? "No MIDI keyboard found" : "");
+    visualizer.setConnected(Boolean(inputs.size));
+  }
   if (plusOne) {
     ui["plus-one-connect"].disabled = ui.connect.disabled;
     ui["plus-one-connect"].textContent = ui.connect.textContent;
@@ -1752,27 +2041,32 @@ function updateMidiStatus() {
   if (speedPractice) {
     ui["speed-connect"].disabled = ui.connect.disabled;
     ui["speed-connect"].textContent = ui.connect.textContent;
-    const { steps, index, percent, target, streak, failures, failure, advanced, waiting, retryIncrease } = speedPractice;
+    const issues = speedPractice.issues.size;
+    const issueLabel = "Trouble spots (" + issues + ")";
+    ui["speed-issues-button"].disabled = issues === 0;
+    if (ui["speed-issues-button"].textContent !== issueLabel) ui["speed-issues-button"].textContent = issueLabel;
+    const { steps, index, percent, target, streak, failures, failure, mistake, advanced, waiting } = speedPractice;
     const bpm = (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-    const tempo = bpm(target * percent / 100) + " / " + bpm(target) + " BPM";
+    const currentBpm = bpm(target * percent / 100);
+    const targetBpm = " / " + bpm(target) + " BPM";
     ui["speed-tempo"].value = percent;
-    ui["speed-tempo"].setAttribute("aria-valuetext", bpm(percent) + "% · " + tempo);
-    if (ui["speed-bpm"].value !== tempo) ui["speed-bpm"].value = tempo;
-    const increase = Math.min(100 - percent, retryIncrease ?? speedTempoStep);
+    ui["speed-tempo-gauge"].style.setProperty("--tempo-progress", speedTempoAngle(percent));
+    ui["speed-tempo"].setAttribute("aria-valuetext", bpm(percent) + "% · " + currentBpm + targetBpm);
+    if (ui["speed-current-bpm"].textContent !== currentBpm) ui["speed-current-bpm"].textContent = currentBpm;
+    if (ui["speed-target-bpm"].textContent !== targetBpm) ui["speed-target-bpm"].textContent = targetBpm;
+    const increase = speedTempoIncrease(speedPractice);
     const step = increase ? "Next step +" + bpm(target * increase / 100) + " BPM" : "Written tempo reached";
     if (ui["speed-step"].textContent !== step) ui["speed-step"].textContent = step;
     const runs = ui["speed-runs"];
-    const perfect = advanced ? 3 : streak;
     const lowered = failure === "tempo-lowered" || failure === "starting-tempo-lowered";
-    const failed = lowered ? 3 : failures;
-    const runBalance = perfect - failed;
+    const runBalance = streak - failures;
     if (Number(runs.getAttribute("aria-valuenow")) !== runBalance) {
       runs.setAttribute("aria-valuenow", runBalance);
       runs.setAttribute("aria-valuetext", runBalance === 0 ? "No consecutive runs"
-        : perfect ? perfect + " of 3 perfect runs" : failed + " of 3 failed runs");
+        : streak ? streak + " of 3 clean runs" : failures + " of 3 failed runs");
       runs.style.setProperty("--run-angle", (28 * runBalance) + "deg");
-      ui["speed-runs-value"].textContent = perfect + "/3";
-      ui["speed-failures-value"].textContent = failed + "/3";
+      ui["speed-runs-value"].textContent = streak + "/3";
+      ui["speed-failures-value"].textContent = failures + "/3";
     }
     let status;
     if (!steps.length) status = "No playable notes in this selection.";
@@ -1783,9 +2077,16 @@ function updateMidiStatus() {
         prompt = waiting ? "Release the keys and wait one second." :
           "Step " + (index + 1) + " of " + steps.length + " · Play " + expected.map(noteName).join(" + ");
       }
-      if (failure === "tempo-lowered" && inputs.size) status = "Three failed runs. Back to the previous tempo. · " + prompt;
-      else if (failure === "starting-tempo-lowered" && inputs.size) status = "Three failed runs. Starting tempo lowered. · " + prompt;
-      else if (failure && inputs.size) status = (waiting ? "Wrong note. · " : "Wrong note. Round restarted. · ") + prompt;
+      const wrong = mistake && Number.isInteger(mistake.played)
+        ? "Wrong note: played " + noteName(mistake.played) + ", expected " + mistake.expected.map(noteName).join(" + ") +
+          " at step " + mistake.step + "."
+        : "Wrong note.";
+      if (lowered && inputs.size) {
+        const change = failure === "tempo-lowered" ? "Back to the previous tempo." : "Starting tempo lowered.";
+        status = (mistake ? wrong + " " : "") + "Three failed runs. " + change + " · " + prompt;
+      } else if (failure === "wrong-note" && inputs.size) status = wrong + (waiting ? " · " : " Round restarted. · ") + prompt;
+      else if (failure === "timing-off") status = "Timing was off. Follow the metronome and try again. · " + prompt;
+      else if (failure === "timing-unavailable") status = "Repeat this run with the metronome to count its timing. · " + prompt;
       else if (advanced && inputs.size) status = "Tempo increased. · " + prompt;
       else status = prompt;
     }
@@ -1825,12 +2126,20 @@ function followPosition() {
 function handleMidi(event) {
   const [status, pitch, velocity] = event.data;
   const command = status & 0xf0;
+  if (ui["piano-visualizer"].open && command === 0xb0) {
+    visualizer.control(event.currentTarget, status & 0x0f, pitch, velocity);
+    return;
+  }
   if (command !== 0x80 && command !== 0x90) return;
   const noteOn = command === 0x90 && velocity > 0;
   // Echoed cues must not count as played notes or complete a practice step.
   const cueKey = practiceCueKey(status, pitch, velocity);
   const echoExpiry = practiceCueEchoes.get(cueKey);
   if (practiceCueEchoes.delete(cueKey) && echoExpiry >= performance.now()) return;
+  if (ui["piano-visualizer"].open) {
+    visualizer.note(event.currentTarget, status & 0x0f, pitch, noteOn ? velocity : 0);
+    return;
+  }
   if (noteOn) ui["midi-last-note"].textContent = `Last note: ${noteName(pitch)} (MIDI ${pitch})`;
   if (loading || playback || !expected.length) return;
 
@@ -1845,7 +2154,7 @@ function handleMidi(event) {
 
   if (!expected.includes(pitch)) {
     if (speedPractice) {
-      restartSpeedRound();
+      restartSpeedRound(pitch, notes);
     } else if (plusOne) {
       plusOne.wrongNotes++;
       if (!playPracticeMidiCue(expected, 73)) playPracticeTones(expected);
@@ -1888,6 +2197,7 @@ function refreshInputs() {
     input.removeEventListener("midimessage", handleMidi);
     inputs.delete(input);
     pressed.delete(input);
+    visualizer.disconnect(input);
     speedPractice?.held.delete(input);
   }
   if (!plusOne && !speedPractice && !inputs.size && activeInputs.size && !loading) startPractice();
@@ -1918,6 +2228,7 @@ async function toggleMidi() {
       if (output.connection !== "closed") output.close().catch(console.error);
     }
     for (const input of inputs) {
+      visualizer.disconnect(input);
       input.removeEventListener("midimessage", handleMidi);
       input.close().catch(console.error);
     }
@@ -2532,9 +2843,44 @@ function connectPracticeMidi() {
   toggleMidi();
 }
 ui["plus-one-connect"].addEventListener("click", connectPracticeMidi);
+ui["open-visualizer"].addEventListener("click", () => {
+  stopPlayback();
+  ui["piano-visualizer"].showModal();
+  visualizer.start();
+  updateMidiStatus();
+});
+byId("visualizer-effect").addEventListener("change", (event) => {
+  visualizer.effect = event.target.value;
+  visualizer.requestFrame();
+});
+ui["visualizer-connect"].addEventListener("click", toggleMidi);
+ui["piano-visualizer"].addEventListener("close", () => {
+  visualizer.stop();
+  ui["open-visualizer"].focus({ preventScroll: true });
+});
 ui.speed.addEventListener("click", () => enterSpeedPractice());
 ui["speed-connect"].addEventListener("click", connectPracticeMidi);
+ui["speed-issues-button"].addEventListener("click", () => {
+  if (!speedPractice?.issues.size) return;
+  showSpeedIssues(speedPractice);
+  ui["speed-issues"].showModal();
+});
 ui["speed-tempo"].addEventListener("input", lowerSpeedTempo);
+ui["speed-tempo-gauge"].addEventListener("pointerdown", (event) => {
+  if (!speedPractice || !event.isPrimary || event.button !== 0) return;
+  ui["speed-tempo"].focus({ preventScroll: true });
+  event.currentTarget.setPointerCapture(event.pointerId);
+  previewSpeedTempo(event);
+});
+ui["speed-tempo-gauge"].addEventListener("pointermove", previewSpeedTempo);
+ui["speed-tempo-gauge"].addEventListener("pointerup", (event) => {
+  if (!speedPractice || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+  ui["speed-tempo"].valueAsNumber = speedTempoAtPointer(event);
+  lowerSpeedTempo();
+});
+ui["speed-tempo-gauge"].addEventListener("lostpointercapture", (event) => {
+  event.currentTarget.style.removeProperty("--tempo-preview");
+});
 ui["speed-output"].addEventListener("change", () => {
   preparePracticeAudio();
   changeSpeedOutput();
@@ -2570,8 +2916,9 @@ ui["round-card"].addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (ui["round-details"].open || ui["round-timing"].open) return;
+  if (ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.target.closest(".rehearsal-mark") && event.key === " ") return;
   const editing = event.target.closest("input, select, [contenteditable]");
   const key = event.key.toLowerCase();
   if (!editing && key === "t" && !event.repeat) {
