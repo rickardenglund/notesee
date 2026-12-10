@@ -1046,6 +1046,8 @@ function enterSpeedPractice(saved) {
     target: tempos[0].bpm,
     percent,
     previousTempos,
+    bestPercent: Number.isFinite(saved?.bestPercent) && saved.bestPercent >= 10 && saved.bestPercent <= 100
+      ? saved.bestPercent : undefined,
     retryIncrease: Number.isFinite(saved?.retryIncrease) && saved.retryIncrease > 0
       ? saved.retryIncrease : undefined,
     // Older sessions counted correct notes alone toward advancement.
@@ -1311,6 +1313,7 @@ function advanceSpeedRound(time) {
       saveSpeedIssues(round);
       failSpeedRound(round, "timing-off");
     } else {
+      round.bestPercent = Math.max(round.bestPercent ?? 0, round.percent);
       round.failures = 0;
       round.streak = Math.min(3, round.streak + 1);
       if (round.streak === 3 && round.percent < 100) {
@@ -1624,11 +1627,11 @@ function saveActivePractice() {
     if (plusOne) {
       sessionStorage.setItem("notesee-active-practice", JSON.stringify({ scoreIdentity, selection, start: plusOne.start }));
     } else if (speedPractice) {
-      const { percent, previousTempos, retryIncrease, streak, failures, advanced, waiting, index, played, pausedAt,
+      const { percent, previousTempos, bestPercent, retryIncrease, streak, failures, advanced, waiting, index, played, pausedAt,
         failure, outputId, reconnect } = speedPractice;
       const now = pausedAt ?? performance.now();
       sessionStorage.setItem("notesee-active-practice", JSON.stringify({
-        mode: "speed", scoreIdentity, selection, percent, previousTempos, retryIncrease, timedStreak: streak, failures, advanced, waiting,
+        mode: "speed", scoreIdentity, selection, percent, previousTempos, bestPercent, retryIncrease, timedStreak: streak, failures, advanced, waiting,
         index, failure, outputId,
         played: played.map((time) => time - now),
         connected: Boolean(access) || reconnect,
@@ -2045,13 +2048,16 @@ function updateMidiStatus() {
     const issueLabel = "Trouble spots (" + issues + ")";
     ui["speed-issues-button"].disabled = issues === 0;
     if (ui["speed-issues-button"].textContent !== issueLabel) ui["speed-issues-button"].textContent = issueLabel;
-    const { steps, index, percent, target, streak, failures, failure, mistake, advanced, waiting } = speedPractice;
+    const { steps, index, percent, bestPercent, target, streak, failures, failure, mistake, advanced, waiting } = speedPractice;
     const bpm = (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
     const currentBpm = bpm(target * percent / 100);
     const targetBpm = " / " + bpm(target) + " BPM";
     ui["speed-tempo"].value = percent;
     ui["speed-tempo-gauge"].style.setProperty("--tempo-progress", speedTempoAngle(percent));
-    ui["speed-tempo"].setAttribute("aria-valuetext", bpm(percent) + "% · " + currentBpm + targetBpm);
+    ui["speed-tempo-gauge"].style.setProperty("--tempo-best", bestPercent ? speedTempoAngle(bestPercent) : "0deg");
+    ui["speed-tempo-gauge"].title = bestPercent ? "Fastest clean run: " + bpm(target * bestPercent / 100) + " BPM" : "";
+    ui["speed-tempo"].setAttribute("aria-valuetext", bpm(percent) + "% · " + currentBpm + targetBpm +
+      (bestPercent ? " · fastest clean run " + bpm(target * bestPercent / 100) + " BPM" : ""));
     if (ui["speed-current-bpm"].textContent !== currentBpm) ui["speed-current-bpm"].textContent = currentBpm;
     if (ui["speed-target-bpm"].textContent !== targetBpm) ui["speed-target-bpm"].textContent = targetBpm;
     const increase = speedTempoIncrease(speedPractice);

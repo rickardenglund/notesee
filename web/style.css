@@ -352,6 +352,14 @@ kbd { border: 1px solid var(--border); border-radius: 4px; padding-inline: 5px; 
   background: conic-gradient(from 270deg, var(--accent) 0deg var(--tempo-fill),
     var(--control-border) var(--tempo-fill) 180deg, transparent 180deg);
 }
+.tempo-best {
+  position: absolute;
+  inset: 0 0 auto;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: conic-gradient(from 270deg, color-mix(in srgb, var(--accent) 22%, transparent) 0deg var(--tempo-best, 0deg),
+    transparent var(--tempo-best, 0deg));
+}
 .tempo-gauge:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
 .tempo-gauge input { position: absolute; inset: 0; width: 100%; margin: 0; opacity: 0; pointer-events: none; }
 .run-gauge-labels { display: flex; gap: 12px; margin-top: 3px; text-align: center; }
