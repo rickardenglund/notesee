@@ -40,6 +40,35 @@ function setPreference(key, value) {
   }
 }
 
+function scoreOpenCount(key) {
+  const count = Number(getPreference("opens:" + key));
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+function populateLibrary() {
+  const scores = Object.entries(starterScores);
+  const mostOpened = scores.map(([key]) => ({ key, count: scoreOpenCount(key) }))
+    .filter(({ count }) => count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  const topKeys = new Set(mostOpened.map(({ key }) => key));
+  const options = document.createDocumentFragment();
+  if (topKeys.size) {
+    const group = document.createElement("optgroup");
+    group.label = "Most opened";
+    for (const key of topKeys) {
+      const score = starterScores[key];
+      group.append(new Option(score.catalogTitle || score.title, key));
+    }
+    options.append(group);
+  }
+  for (const [key, score] of scores) {
+    if (!topKeys.has(key)) options.append(new Option(score.catalogTitle || score.title, key));
+  }
+  ui.library.replaceChildren(options);
+  ui.library.value = libraryChoice;
+}
+
 function rememberScore(source, choice, scoreRenderer) {
   if (choice !== "file") {
     setPreference("score", JSON.stringify({ choice }));
@@ -100,7 +129,7 @@ let barDrag;
 let edgeDrag;
 const selectionBars = new Map();
 let loading = false;
-let libraryChoice = "Bach_Minuet_in_G_Major_BWV_Anh._114";
+let libraryChoice = "Schumann_Traeumerei_Op_15_No_7";
 let scoreIdentity;
 let passages = [];
 const sessionScores = new Map();
@@ -109,6 +138,10 @@ const scoreMetrics = ["accuracy", "steadiness", "tempo"];
 const speedTempoStepBpm = 5;
 // Metronome Click in the General MIDI drum kit, played on channel 10.
 const metronomeNote = 33;
+// Tempo changes sound on their own channel so the cue never takes over the player's piano voice.
+const speedCueChannel = 1;
+// General MIDI Vibraphone.
+const speedCueProgram = 11;
 let timingRelative = getPreference("timing-relative") === "true";
 let access;
 let connecting = false;
@@ -1043,6 +1076,7 @@ function enterSpeedPractice(saved) {
     ? saved.previousTempos : [];
   speedPractice = {
     steps,
+    key: scoreKeyAt(selection.start),
     target: tempos[0].bpm,
     percent,
     previousTempos,
@@ -1087,6 +1121,8 @@ function stopSpeedMetronome() {
   if (output?.state === "connected") {
     try {
       output.clear?.();
+      // Clearing drops any scheduled tempo cue releases.
+      output.send([0xb0 | speedCueChannel, 123, 0]);
       sendPracticeMidiCue(output, 0x89, [metronomeNote], 0);
     } catch (error) {
       console.error(error);
@@ -1199,6 +1235,43 @@ function lowerSpeedTempo() {
   showRoundStep(speedPractice);
 }
 
+// The key in force at a bar, as its tonic pitch class and whether it is minor.
+function scoreKeyAt(bar) {
+  for (let index = bar; index >= 0; index--) {
+    const key = measures[index]?.getKeyInstruction(0);
+    if (!key) continue;
+    // Major tonics step by fifths around the circle; the relative minor is three semitones lower.
+    const minor = key.Mode === 1 || key.Mode === 7;
+    return { tonic: ((key.Key * 7 + (minor ? 9 : 0)) % 12 + 12) % 12, minor };
+  }
+  return { tonic: 0, minor: false };
+}
+
+function playSpeedTempoCue(raised, delay = 0) {
+  const { tonic, minor } = speedPractice.key;
+  const third = minor ? 3 : 4;
+  // Rising tonic arpeggio for a faster tempo, falling from the fifth for a slower one.
+  const pitches = raised ? [0, third, 7, 12].map((step) => 72 + tonic + step)
+    : [7, third, 0].map((step) => 60 + tonic + step);
+  const spacing = 110;
+  const output = speedMidiOutput();
+  if (output?.state === "connected") {
+    try {
+      const start = performance.now() + delay;
+      output.send([0xc0 | speedCueChannel, speedCueProgram]);
+      for (const [index, pitch] of pitches.entries()) {
+        const time = start + index * spacing;
+        sendPracticeMidiCue(output, 0x90 | speedCueChannel, [pitch], 80, time);
+        sendPracticeMidiCue(output, 0x80 | speedCueChannel, [pitch], 0, time + (index === pitches.length - 1 ? 450 : 200));
+      }
+      return;
+    } catch (error) {
+      console.error(error);
+    }
+  }
+  playPracticeTones(pitches, spacing / 1000, delay / 1000);
+}
+
 function speedTempoAngle(percent) {
   const { min, max } = ui["speed-tempo"];
   return 180 * (percent - Number(min)) / (Number(max) - Number(min)) + "deg";
@@ -1230,7 +1303,10 @@ function restartSpeedRound(pitch, pressedNotes) {
   round.index = 0;
   round.played = [];
   round.waiting = true;
+  const previous = round.percent;
   failSpeedRound(round, "wrong-note");
+  // Let the wrong-note cue finish before the tempo cue.
+  if (round.percent !== previous) playSpeedTempoCue(false, 300);
   waitForSpeedQuiet();
   showRoundStep(round);
 }
@@ -1329,6 +1405,7 @@ function advanceSpeedRound(time) {
       const continueAt = round.metronome && nextSpeedBeat(round.metronome);
       stopSpeedMetronome();
       startSpeedMetronome(continueAt);
+      playSpeedTempoCue(round.percent > previous);
     }
   }
   showRoundStep(round);
@@ -1962,9 +2039,9 @@ function playPracticeMidiCue(pitches, velocity, output = preferredPracticeMidiOu
   }
 }
 
-function playPracticeTones(pitches, stagger = 0) {
+function playPracticeTones(pitches, stagger = 0, delay = 0) {
   if (practiceAudio?.state !== "running") return;
-  const now = practiceAudio.currentTime;
+  const now = practiceAudio.currentTime + delay;
   const peak = stagger ? 0.17 : 0.17 / Math.sqrt(pitches.length);
   for (const [index, pitch] of pitches.entries()) {
     const start = now + index * stagger;
@@ -2220,9 +2297,20 @@ function refreshInputs() {
   }
 }
 
+function rememberMidiConnection(connected) {
+  try {
+    if (connected) sessionStorage.setItem("notesee-midi-connected", "1");
+    else sessionStorage.removeItem("notesee-midi-connected");
+  } catch {
+    // MIDI still works when tab storage is unavailable.
+  }
+}
+
 async function toggleMidi() {
+  if (connecting) return;
   midiMessage = "";
   if (access) {
+    rememberMidiConnection(false);
     if (speedPractice) speedPractice.reconnect = false;
     stopSpeedMetronome();
     stopSpeedWait();
@@ -2262,6 +2350,7 @@ async function toggleMidi() {
     access = await navigator.requestMIDIAccess({ sysex: false });
     access.addEventListener("statechange", refreshInputs);
     refreshInputs();
+    rememberMidiConnection(true);
   } catch (error) {
     console.error(error);
     midiMessage = "MIDI access failed. Check your browser’s MIDI permissions and try again.";
@@ -2405,6 +2494,106 @@ function scoreClock(sections, tempos = scoreTempos(sections)) {
   };
 }
 
+// Grace groups borrow time from their principal voice; other voices keep the beat.
+function* performedStaffNotes(staff, availableLead) {
+  const voices = staff.VoiceEntries.filter(voice => !voice.IsGrace);
+  const graces = new Map();
+  for (const grace of staff.VoiceEntries.filter(voice => voice.IsGrace)) {
+    const host = voices.find(voice => voice.ParentVoice === grace.ParentVoice)
+      ?? voices.find(voice => voice.Notes.some(note => note.Pitch && grace.Notes.some(
+        small => small.Pitch && midiPitch(small) === midiPitch(note))))
+      ?? voices.find(voice => voice.Notes.some(note => note.Pitch));
+    if (!graces.has(host)) graces.set(host, []);
+    graces.get(host).push(grace);
+  }
+  for (const host of new Set([...voices, ...graces.keys()])) {
+    const group = graces.get(host) ?? [];
+    const length = host ? Math.min(...host.Notes.map(note => note.Length.RealValue)) : 1 / 8;
+    // A quick repeated grace leads into the accented note, as in Träumerei bar 8.
+    const repeatedGrace = group.length === 1 && !group[0].GraceAfterMainNote &&
+      group[0].Notes.some(small => small.Pitch && host?.Notes.some(note => note.Pitch &&
+        midiPitch(note) === midiPitch(small) && !note.NoteTies.some(tie => tie.Notes.indexOf(note) > 0)));
+    const step = group.length ? Math.min(repeatedGrace ? 1 / 40 : 1 / 32, length / (2 * group.length)) : 0;
+    const before = group.filter(voice => !voice.GraceAfterMainNote).length * step;
+    const after = group.length * step - before;
+    const lead = repeatedGrace ? Math.min(before, availableLead) : 0;
+    let leading = -lead;
+    let trailing = length - after;
+    for (const voice of group) {
+      const start = voice.GraceAfterMainNote ? trailing : leading;
+      for (const note of voice.Notes) yield { note, start, end: start + step, light: repeatedGrace };
+      if (voice.GraceAfterMainNote) trailing += step;
+      else leading += step;
+    }
+    for (const note of host?.Notes ?? []) {
+      yield { note, start: before - lead, end: note.Length.RealValue - after };
+    }
+  }
+}
+
+function ornamentNeighbor(note, direction, accidental, bar, staffIndex) {
+  const { Pitch, AccidentalEnum, KeyInstruction } = opensheetmusicdisplay;
+  const written = note.Pitch;
+  const step = written.FundamentalNote;
+  const neighbor = direction > 0 ? written.getNextFundamentalNote(step) : written.getPreviousFundamentalNote(step);
+  const distance = direction * ((direction * (neighbor - step) + 12) % 12);
+  const natural = midiPitch(note) - written.AccidentalHalfTones + distance;
+  if (accidental !== AccidentalEnum.NONE) return natural + Pitch.HalfTonesFromAccidental(accidental);
+  // Consult the staff's preceding accidentals, including mid-measure key changes.
+  for (let i = bar; i >= 0; i--) {
+    const entries = measures[i].getEntriesPerStaff(staffIndex);
+    for (let j = entries.length - 1; j >= 0; j--) {
+      const entry = entries[j];
+      if (i === bar && entry.Timestamp.RealValue > note.ParentVoiceEntry.Timestamp.RealValue) continue;
+      if (i === bar) {
+        for (const voice of entry.VoiceEntries) {
+          const previous = voice.Notes.find(n => n.Pitch && midiPitch(n) - n.Pitch.AccidentalHalfTones === natural);
+          if (previous) return midiPitch(previous);
+        }
+      }
+      const key = entry.Instructions.findLast(instruction => instruction instanceof KeyInstruction);
+      if (key) return natural + (key.willAlterateNote(neighbor) ? Math.sign(key.Key) : 0);
+    }
+    const key = measures[i].getKeyInstruction(staffIndex);
+    if (key) return natural + (key.willAlterateNote(neighbor) ? Math.sign(key.Key) : 0);
+  }
+  return natural;
+}
+
+function* ornamentStrokes(note, start, end, bar, staffIndex, tied) {
+  const pitch = midiPitch(note);
+  const voice = note.ParentVoiceEntry;
+  const ornament = voice.OrnamentContainer;
+  if (!ornament || tied || voice.Notes.some(n => n.Pitch && midiPitch(n) > pitch)) {
+    yield { pitch, start, end };
+    return;
+  }
+  const kind = opensheetmusicdisplay.OrnamentEnum[ornament.GetOrnament];
+  const upper = ornamentNeighbor(note, 1, ornament.AccidentalAbove, bar, staffIndex);
+  const lower = ornamentNeighbor(note, -1, ornament.AccidentalBelow, bar, staffIndex);
+  const duration = end - start;
+  let pitches;
+  let step;
+  if (kind === "Trill") {
+    const count = Math.max(2, Math.round(duration * 32));
+    pitches = Array.from({ length: count }, (_, i) => i % 2 ? upper : pitch);
+    step = duration / count;
+  } else if (kind === "Mordent" || kind === "InvertedMordent") {
+    pitches = [pitch, kind === "Mordent" ? lower : upper, pitch];
+    step = Math.min(1 / 32, duration / 3);
+  } else {
+    if (kind.startsWith("Delayed")) {
+      yield { pitch, start, end: start + duration / 2 };
+      start += duration / 2;
+    }
+    pitches = kind.includes("Inverted") ? [lower, pitch, upper, pitch] : [upper, pitch, lower, pitch];
+    step = Math.min(1 / 32, (end - start) / 4);
+  }
+  for (let i = 0; i < pitches.length; i++) {
+    yield { pitch: pitches[i], start: start + i * step, end: i + 1 === pitches.length ? end : start + (i + 1) * step };
+  }
+}
+
 function playbackEvents(range = selection) {
   const sections = playbackSections(range);
   const final = sections.at(-1);
@@ -2425,17 +2614,19 @@ function playbackEvents(range = selection) {
         if (sourceTime < section.start) continue;
         if (sourceTime >= section.end) break;
         const time = sourceTime + section.offset;
-        for (const staff of container.StaffEntries) {
-          for (const voice of staff?.VoiceEntries ?? []) {
-            for (const note of voice.Notes) {
-              if (!note.Pitch || note.isRest() || note.IsGraceNote || !note.PrintObject) continue;
-              const pitch = midiPitch(note);
-              const release = Math.min(section.end + section.offset, time + note.Length.RealValue);
-              if (!Number.isInteger(pitch) || pitch < 0 || pitch > 127 || release <= time) continue;
+        for (const [staffIndex, staff] of container.StaffEntries.entries()) {
+          if (!staff) continue;
+          for (const { note, start, end, light } of performedStaffNotes(staff, sourceTime - section.start)) {
+            if (!note.Pitch || note.isRest() || !note.PrintObject || end <= start) continue;
+            const tied = note.NoteTies.some(tie => tie.Notes.indexOf(note) > 0);
+            for (const stroke of ornamentStrokes(note, start, end, bar, staffIndex, tied)) {
+              const { pitch } = stroke;
+              const onset = time + stroke.start;
+              const release = Math.min(section.end + section.offset, time + stroke.end);
+              if (!Number.isInteger(pitch) || pitch < 0 || pitch > 127 || release <= onset) continue;
               if (!notesByPitch.has(pitch)) notesByPitch.set(pitch, []);
-              const tied = note.NoteTies.some((tie) => tie.Notes.indexOf(note) > 0);
-              notesByPitch.get(pitch).push({ time, release, tied, note, section,
-                velocity: velocityAt(sourceTime) });
+              notesByPitch.get(pitch).push({ time: onset, release, tied, note, section,
+                velocity: light ? Math.max(1, Math.round(velocityAt(sourceTime) * 0.65)) : velocityAt(sourceTime) });
             }
           }
         }
@@ -2446,14 +2637,22 @@ function playbackEvents(range = selection) {
   const events = pedalEvents(expressions, sections);
   for (const [pitch, notes] of notesByPitch) {
     let noteOff;
-    for (const note of notes.sort((a, b) => a.time - b.time)) {
-      // One MIDI pitch can be shared by multiple voices or sustained across a tie.
-      if (noteOff?.section === note.section && (note.time < noteOff.time - 1e-8 ||
-          (note.tied && note.time <= noteOff.time + 1e-8))) {
-        noteOff.time = Math.max(noteOff.time, note.release);
-        continue;
+    let attackTime;
+    // At a shared onset, process a fresh attack before any tie continuations.
+    for (const note of notes.sort((a, b) => a.time - b.time || Number(a.tied) - Number(b.tied))) {
+      let release = note.release;
+      if (noteOff?.section === note.section && note.time <= noteOff.time + 1e-8) {
+        release = Math.max(noteOff.time, release);
+        if (note.tied || Math.abs(note.time - attackTime) < 1e-8) {
+          noteOff.time = release;
+          continue;
+        }
+        // The key must lift before the next strike, even across overlapping voices.
+        noteOff.time = note.time;
+        noteOff.reattackFrom = attackTime;
       }
-      noteOff = { time: note.release, data: [0x80, pitch, 0], section: note.section };
+      attackTime = note.time;
+      noteOff = { time: release, data: [0x80, pitch, 0], section: note.section };
       events.push({ time: note.time, data: [0x90, pitch, note.velocity] }, noteOff);
     }
   }
@@ -2467,7 +2666,15 @@ function playbackEvents(range = selection) {
   const times = [...new Set([end, ...events.map(({ time }) => time), ...turns.map(({ time }) => time),
     ...spans.flatMap(({ time, release }) => [time, release])])].sort((a, b) => a - b);
   const delays = new Map(times.map((time) => [time, elapsedAt(time)]));
-  for (const event of events) event.delay = delays.get(event.time);
+  for (const event of events) {
+    event.delay = delays.get(event.time);
+    if (event.reattackFrom !== undefined) {
+      // Separate repeated attacks on the MIDI output while preserving short grace notes.
+      const soundingMs = event.delay - delays.get(event.reattackFrom);
+      event.delay -= Math.min(45, soundingMs / 3);
+    }
+  }
+  events.sort((a, b) => a.delay - b.delay || eventOrder(a) - eventOrder(b));
   const notes = spans.map(({ note, time, release }) => ({
     note, onset: delays.get(time), release: delays.get(release),
   }));
@@ -2673,9 +2880,14 @@ ui.file.addEventListener("change", () => {
   if (file) loadScore(file, { filename: file.name }, "file");
   ui.file.value = "";
 });
-ui.library.addEventListener("change", () => {
+ui.library.addEventListener("change", async () => {
   const choice = ui.library.value;
-  if (Object.hasOwn(starterScores, choice)) loadScore(starterScore(choice), starterScores[choice], choice);
+  if (!Object.hasOwn(starterScores, choice)) return;
+  await loadScore(starterScore(choice), starterScores[choice], choice);
+  if (libraryChoice === choice && ui["score-error"].hidden) {
+    setPreference("opens:" + choice, scoreOpenCount(choice) + 1);
+    populateLibrary();
+  }
 });
 ui.previous.addEventListener("click", () => goToPage(pageIndex - 1));
 ui.next.addEventListener("click", () => goToPage(pageIndex + 1));
@@ -2991,7 +3203,13 @@ new ResizeObserver(() => {
   updateControls();
 }).observe(ui.frame);
 
-for (const [key, score] of Object.entries(starterScores)) {
-  ui.library.add(new Option(score.catalogTitle || score.title, key));
-}
-loadRecentScore().then(restoreActivePractice);
+populateLibrary();
+loadRecentScore().then(() => {
+  restoreActivePractice();
+  if (access || connecting) return;
+  try {
+    if (sessionStorage.getItem("notesee-midi-connected") === "1") toggleMidi();
+  } catch {
+    // Tab storage is optional.
+  }
+});

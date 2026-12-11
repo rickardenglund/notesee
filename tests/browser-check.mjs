@@ -277,6 +277,44 @@ function fixture() {
 }
 
 async function checkMidiAndPractice({ js, read, key, waitFor, whileHidden, reload }) {
+  await js('loadScore(starterScore("Schumann_Traeumerei_Op_15_No_7"), {}, "Schumann_Traeumerei_Op_15_No_7")');
+  const bar8Cs = await read(`playbackEvents({start:8,end:8}).events
+    .filter(({data}) => data[0] === 0x90 && data[1] === 72).map(({time,data}) => [time,data[2]])`);
+  assert.equal(bar8Cs.length, 2);
+  assert(bar8Cs[0][0] < 0.5 && bar8Cs[0][1] < bar8Cs[1][1]);
+  assert.equal(bar8Cs[1][0], 0.5);
+  for (const [bar, pitch, attacks] of [[8, 72, 2], [11, 67, 3], [22, 74, 2]]) {
+    const strokes = await read(`playbackEvents({start:${bar},end:${bar}}).events
+      .filter(({data}) => data[1] === ${pitch} && (data[0] === 0x90 || data[0] === 0x80))
+      .map(({delay,data}) => [delay,data[0]])`);
+    assert.equal(strokes.length, attacks * 2);
+    for (let i = 0; i < strokes.length; i += 2) {
+      assert.equal(strokes[i][1], 0x90);
+      assert.equal(strokes[i + 1][1], 0x80);
+      assert(strokes[i + 1][0] > strokes[i][0]);
+      if (i) assert(strokes[i][0] - strokes[i - 1][0] >= 20, "Missing key lift in bar " + bar);
+    }
+  }
+  // In bar 22 the final melody D5 attacks while an inner voice is still holding D5.
+  assert.deepEqual(await read(`playbackEvents({start:22,end:22}).events
+    .filter(({data}) => data[1] === 74 && (data[0] === 0x90 || data[0] === 0x80))
+    .map(({time,data}) => [time,data[0]])`),
+    [[0.25, 0x90], [0.875, 0x80], [0.875, 0x90], [1, 0x80]]);
+  assert.deepEqual(await read(`playbackEvents({start:2,end:2}).events
+    .filter(({data,time}) => data[0] === 0x90 && [46,53].includes(data[1]) && time >= 0.25 && time < 0.5)
+    .map(({time,data}) => [time,data[1]])`),
+    [[0.25, 46], [0.28125, 53]]);
+  const ornaments = ["<trill-mark/>", '<trill-mark/><accidental-mark placement="above">natural</accidental-mark>',
+    "<mordent/>", "<turn/>"];
+  const ornamentScore = fixture().replace(/<measure number="1">[\s\S]*?<\/measure>/,
+    '<measure number="1"><attributes><divisions>1</divisions><key><fifths>-1</fifths></key>' +
+    '<time><beats>4</beats><beat-type>4</beat-type></time></attributes>' +
+    ornaments.map(mark => '<note><pitch><step>A</step><octave>4</octave></pitch><duration>1</duration>' +
+      '<type>quarter</type><notations><ornaments>' + mark + '</ornaments></notations></note>').join("") + '</measure>');
+  await js(`loadScore(new File([${JSON.stringify(ornamentScore)}], "ornaments.xml"), {}, "file")`);
+  assert.deepEqual(await read(`playbackEvents({start:0,end:0}).events
+    .filter(({data}) => data[0] === 0x90).map(({data}) => data[1])`),
+    [69,70,69,70,69,70,69,70, 69,71,69,71,69,71,69,71, 69,67,69, 70,69,67,69]);
   await js(`loadScore(new File([${JSON.stringify(fixture())}], "fixture.musicxml"), { filename: "fixture.musicxml" }, "file")`);
   assert.deepEqual(await read("pages.map(({start,end})=>[start,end])"), [[0, 0], [1, 1]]);
   assert.deepEqual(await read("playbackEvents().turns.map(turn=>turn.bar)"), [0, 1, 0, 1]);
@@ -369,6 +407,11 @@ async function checkMidiAndPractice({ js, read, key, waitFor, whileHidden, reloa
   await key("\uE00C");
   await reload();
   assert.equal(await js("Boolean(plusOne)"), false);
+  await waitFor("inputs.size > 0 && !connecting");
+  assert(await js('ui["midi-output"].value'));
+  await js("toggleMidi()");
+  await reload();
+  assert.equal(await js("Boolean(access) || connecting"), false);
 }
 
 async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewport, whileHidden }) {
@@ -656,6 +699,24 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js('ui["speed-runs-value"].textContent'), "1/3");
   await js("speedNotes(69, 71, 69, 71)");
   assert.equal(await js('ui["speed-bpm"].value'), "65 / 600 BPM");
+  // Tempo changes sound as a vibraphone arpeggio on channel 2, apart from the piano voice.
+  assert.deepEqual(await read("speedMidi.filter(event => (event.data[0] & 0x0f) === 1 && event.data[0] !== 0xb1).slice(0, 2).map(event => event.data)"),
+    [[0xc1, 11], [0x91, 72 + (await read("speedPractice.key")).tonic, 80]]);
+  const cueKey = await read("speedPractice.key");
+  assert.deepEqual(await read("speedMidi.filter(event => event.data[0] === 0x91).map(event => event.data[1])"),
+    [0, cueKey.minor ? 3 : 4, 7, 12].map((step) => 72 + cueKey.tonic + step));
+  // The cue key is the last key signature at or before the selection's first bar.
+  assert.deepEqual(await read(`(() => {
+    const saved = measures;
+    const keyed = (Key, Mode) => ({ getKeyInstruction: () => ({ Key, Mode }) });
+    const plain = { getKeyInstruction: () => undefined };
+    try {
+      measures = [keyed(-3, 1), plain, keyed(2, 0), plain];
+      return [scoreKeyAt(1), scoreKeyAt(3)];
+    } finally {
+      measures = saved;
+    }
+  })()`), [{ tonic: 0, minor: true }, { tonic: 2, minor: false }]);
   await waitFor("speedMidi.some(event => event.data[0] === 0x99)");
   await js('ui["speed-connect"].click()');
   assert.equal(await js("speedPractice.metronome === undefined && speedPractice.clicks.size === 0"), true);
