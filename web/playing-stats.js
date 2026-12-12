@@ -20,6 +20,42 @@ class PlayingStats {
   totals = new Map();
   held = new Map();
 
+  // Keep coverage independent of the time log. A single correct chord can take less than a second.
+  covered = new Map();
+
+  barsFor(song) {
+    if (!this.covered.has(song)) {
+      let bars = [];
+      try {
+        const saved = JSON.parse(localStorage.getItem("notesee-bars-played:" + song));
+        if (Array.isArray(saved)) bars = saved.filter(bar => Number.isInteger(bar) && bar >= 0);
+      } catch {
+        // Keep tracking in memory if storage is unavailable.
+      }
+      this.covered.set(song, new Set(bars));
+    }
+    return this.covered.get(song);
+  }
+
+  matchBar(song, bar) {
+    const bars = this.barsFor(song);
+    if (bars.has(bar)) return;
+    bars.add(bar);
+    try {
+      localStorage.setItem("notesee-bars-played:" + song, JSON.stringify([...bars]));
+    } catch {
+      // The library can still show coverage in this tab.
+    }
+  }
+
+  summary() {
+    const totals = new Map();
+    for (const { song, ms } of this.entries()) {
+      if (song) totals.set(song, (totals.get(song) ?? 0) + ms);
+    }
+    return totals;
+  }
+
   note(input, key, noteOn, context, now = Date.now()) {
     if (this.context?.song !== context.song || this.context?.mode !== context.mode) {
       this.stop(now);

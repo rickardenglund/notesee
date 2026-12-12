@@ -1,9 +1,11 @@
 const byId = (id) => document.getElementById(id);
 const ui = Object.fromEntries([
+  "shortcuts", "open-shortcuts", "library-dialog", "library-search", "library-results", "library-count", "library-import",
   "open", "file", "library", "composer", "title", "subtitle", "range",
   "smaller", "larger", "zoom", "frame", "score-view", "score-context", "score", "score-error",
   "previous", "next", "jump", "position", "midi-status", "midi-last-note", "connect", "zen", "leave-zen", "theme",
-  "play", "midi-output", "midi-playback-status", "sustain", "bar-selection", "selection-status",
+  "midi-toggle", "midi-panel", "loop", "play", "midi-output", "midi-playback-status", "sustain", "bar-selection", "selection-status",
+  "build-direction", "plus-one-goal", "plus-one-progress", "plus-one-length", "plus-one-listen", "speed-goal",
   "plus-one", "plus-one-panel", "plus-one-status", "plus-one-connect", "plus-one-restart",
   "plus-one-add", "plus-one-remove",
   "speed", "speed-panel", "speed-status", "speed-connect", "speed-tempo", "speed-bpm", "speed-current-bpm",
@@ -14,7 +16,7 @@ const ui = Object.fromEntries([
   "plus-one-results", "round-overall", "round-accuracy", "round-accuracy-value",
   "round-steadiness", "round-steadiness-value", "round-tempo", "round-tempo-value",
   "round-card", "round-history", "round-details", "round-timing", "round-timing-summary", "round-timing-relative", "round-timing-score", "history-length", "history-overall", "history-accuracy", "history-steadiness", "history-tempo",
-  "selection-handles", "passage-marks", "open-passages", "passage-dialog", "passages", "save-passage", "delete-passage", "passage-form", "passage-name", "passage-feedback",
+  "selection-actions", "clear-selection", "save-selection", "selection-handles", "passage-marks", "open-passages", "passage-dialog", "passages", "save-passage", "delete-passage", "passage-form", "passage-name", "passage-feedback",
   "open-stats", "playing-stats", "playing-day", "playing-mode", "playing-total", "playing-table", "playing-rows",
   "open-visualizer", "piano-visualizer", "visualizer-canvas", "visualizer-connect", "visualizer-status",
   "visualizer-prompt", "visualizer-notes", "visualizer-sustain", "visualizer-sostenuto",
@@ -46,28 +48,68 @@ function scoreOpenCount(key) {
   return Number.isSafeInteger(count) && count > 0 ? count : 0;
 }
 
-function populateLibrary() {
-  const scores = Object.entries(starterScores);
-  const mostOpened = scores.map(([key]) => ({ key, count: scoreOpenCount(key) }))
-    .filter(({ count }) => count > 0)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5);
-  const topKeys = new Set(mostOpened.map(({ key }) => key));
-  const options = document.createDocumentFragment();
-  if (topKeys.size) {
-    const group = document.createElement("optgroup");
-    group.label = "Most opened";
-    for (const key of topKeys) {
-      const score = starterScores[key];
-      group.append(new Option(score.catalogTitle || score.title, key));
+function searchText(text) {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+let libraryTimes;
+function renderLibrary() {
+  const results = ui["library-results"];
+  const query = searchText(ui["library-search"].value);
+  const words = query.split(" ");
+  const entries = Object.entries(starterScores);
+  if (libraryChoice === "file") {
+    entries.unshift(["file", { title: ui.title.textContent, composer: ui.composer.textContent,
+      subtitle: "Imported MusicXML", bars: measures.length }]);
+  }
+  const matches = [];
+  for (const [key, score] of entries) {
+    const credit = [score.catalogCredit || score.composer, score.subtitle].filter(Boolean).join(" · ");
+    const text = searchText([score.title, credit, score.catalogTitle, key].join(" "));
+    if (!words.every(word => text.includes(word))) continue;
+    matches.push({ key, score, credit, opens: scoreOpenCount(key) });
+  }
+  const frequent = query ? [] : matches.filter(item => item.opens && item.key !== libraryChoice)
+    .sort((a, b) => b.opens - a.opens).slice(0, 5);
+  results.replaceChildren();
+  function group(label, items) {
+    if (!items.length) return;
+    const heading = document.createElement("h3");
+    heading.textContent = label;
+    results.append(heading);
+    for (const { key, score, credit } of items) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.dataset.score = key;
+      if (key === libraryChoice && renderer) row.setAttribute("aria-current", "true");
+      const title = document.createElement("strong");
+      title.textContent = score.title;
+      const detail = document.createElement("span");
+      detail.textContent = credit;
+      const song = key === "file" ? scoreIdentity : key;
+      const ms = libraryTimes.get(song);
+      const played = playingStats.barsFor(song).size;
+      const stats = document.createElement("span");
+      stats.className = "library-practice";
+      const time = document.createElement("b");
+      time.textContent = ms ? playingDuration(ms) + " played" : "No time logged";
+      const progress = document.createElement("progress");
+      progress.max = score.bars;
+      progress.value = played;
+      progress.setAttribute("aria-label", "Bars practised");
+      stats.append(time, progress, played + " / " + score.bars + " bars");
+      row.append(title, detail, stats);
+      results.append(row);
     }
-    options.append(group);
   }
-  for (const [key, score] of scores) {
-    if (!topKeys.has(key)) options.append(new Option(score.catalogTitle || score.title, key));
-  }
-  ui.library.replaceChildren(options);
-  ui.library.value = libraryChoice;
+  if (!query && renderer) group("Now open", matches.filter(item => item.key === libraryChoice));
+  group("Most opened", frequent);
+  group(query ? "Results" : "Browse A–Z", matches.filter(item =>
+    (query || !renderer || item.key !== libraryChoice) && !frequent.includes(item))
+    .sort((a, b) => a.score.title.localeCompare(b.score.title, "en", { sensitivity: "base", numeric: true })));
+  if (!matches.length) results.textContent = "No matching scores. Try a different title or composer.";
+  ui["library-count"].textContent = matches.length + (matches.length === 1 ? " score" : " scores");
+  results.scrollTop = 0;
 }
 
 function rememberScore(source, choice, scoreRenderer) {
@@ -429,8 +471,10 @@ function updateBarSelection() {
   ui.zen.disabled = loading || !renderer;
   ui["plus-one"].disabled = loading || !selection;
   ui.speed.disabled = ui["plus-one"].disabled;
-  const message = selection ? barRange(selection.start, selection.end) + " selected · Drag the edges to trim or extend."
-    : "Drag across bars or choose the first and last bar.";
+  ui["selection-actions"].hidden = !selection;
+  if (!selection) ui.loop.checked = false;
+  const message = selection ? barRange(selection.start, selection.end) + " selected · Drag edges to trim"
+    : "Select bars to practise +1, build speed or save a passage.";
   if (ui["selection-status"].textContent !== message) ui["selection-status"].textContent = message;
 }
 
@@ -480,6 +524,7 @@ function updatePassageControls() {
     ["start", "end", "startAt", "endAt"].every(key => range[key] === selection[key]));
   ui.passages.value = match?.letter || "";
   ui["open-passages"].disabled = disabled;
+  ui["save-selection"].disabled = disabled || !selection;
   ui.passages.disabled = disabled || !passages.length;
   ui["delete-passage"].disabled = disabled || !match;
   ui["save-passage"].disabled = ui["passage-name"].disabled = disabled;
@@ -505,6 +550,7 @@ function editPassages(remove) {
   const feedback = ui["passage-feedback"];
   if (!selection) {
     ui["passage-dialog"].close();
+    showMidiPanel(ui["midi-toggle"], true);
     ui["selection-status"].textContent = "Choose the first and last bar on the score, then click Save passage.";
     ui["bar-selection"].querySelector(".score-bar")?.focus();
     return;
@@ -536,6 +582,22 @@ function editPassages(remove) {
   }
 }
 
+function clearSelection() {
+  selection = undefined;
+  selectionAnchor = undefined;
+  barDrag = undefined;
+  edgeDrag = undefined;
+  updateBarSelection();
+}
+
+ui["clear-selection"].addEventListener("click", () => {
+  clearSelection();
+  ui.frame.focus({ preventScroll: true });
+});
+ui["save-selection"].addEventListener("click", () => {
+  ui["passage-dialog"].showModal();
+  ui["passage-name"].focus();
+});
 ui["open-passages"].addEventListener("click", () => ui["passage-dialog"].showModal());
 ui["passage-form"].addEventListener("submit", event => {
   event.preventDefault();
@@ -773,21 +835,27 @@ function positionZenStrip(direction) {
   };
 }
 
-function setZenMode(active, practiceFromEnd = false, restoredStart) {
+function setZenMode(active, buildPassage = false, saved) {
   if (active === zenMode || !selection) return;
   playingStats.stop();
-  const entryButton = speedPractice ? ui.speed : practiceFromEnd || plusOne ? ui["plus-one"] : ui.zen;
+  const entryButton = speedPractice ? ui.speed : buildPassage || plusOne ? ui["plus-one"] : ui.zen;
   if (active) {
+    if (inputs.size && (buildPassage || speedPractice)) {
+      showMidiPanel(byId(speedPractice ? "speed-midi-toggle" : "plus-one-midi-toggle"), false);
+    }
     barDrag = undefined;
     edgeDrag = undefined;
     stopPlayback();
     normalScroll = { left: ui.frame.scrollLeft, top: window.scrollY };
-    if (practiceFromEnd) {
+    if (buildPassage) {
       const steps = selectionPracticeSteps();
-      const lastStep = Math.max(0, steps.length - 1);
-      const start = Number.isInteger(restoredStart) ? Math.max(0, Math.min(lastStep, restoredStart)) : lastStep;
-      const historyKey = practiceHistoryKey();
-      plusOne = { steps, start, index: start, marked: [], played: [], wrongNotes: 0,
+      const forward = ui["build-direction"].value === "forward";
+      const size = saved?.size ?? (Number.isInteger(saved?.start) ? steps.length - saved.start : 1);
+      const length = steps.length && Number.isInteger(size) && size > 0 && size <= steps.length ? size : Math.min(1, steps.length);
+      const start = forward ? 0 : steps.length - length;
+      const historyKey = practiceHistoryKey() + (forward ? ":forward" : "");
+      const clean = Number.isInteger(saved?.clean) && saved.clean >= 0 && saved.clean < Number(ui["plus-one-goal"].value) ? saved.clean : 0;
+      plusOne = { steps, forward, start, end: start + length, clean, index: start, marked: [], played: [], wrongNotes: 0,
         historyKey, scores: readRoundHistory(historyKey) };
     }
     const round = plusOne ?? speedPractice;
@@ -800,6 +868,7 @@ function setZenMode(active, practiceFromEnd = false, restoredStart) {
     stopSpeedMetronome();
     stopSpeedWait();
     releasePracticeMidiCue();
+    stopRoundPreview();
     plusOne = undefined;
     speedPractice = undefined;
     first = selection.start;
@@ -846,6 +915,9 @@ function setZenMode(active, practiceFromEnd = false, restoredStart) {
     window.scrollTo({ top: normalScroll.top });
   }
   updateControls();
+  if (!reducedMotion.matches) {
+    ui.frame.animate([{ opacity: 0.55 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
+  }
   (active ? speedPractice ? ui["speed-tempo"] : ui.frame : entryButton).focus({ preventScroll: true });
 }
 
@@ -866,6 +938,16 @@ function drawCursor() {
         }
       }
       round.issuesChanged = false;
+    }
+    if (plusOne) {
+      const added = round.steps[round.forward ? round.end - 1 : round.start];
+      if (round.added !== added || round.addedMap !== round.noteheads) {
+        for (const head of round.addedHeads ?? []) head.classList.remove("added-note");
+        round.added = added;
+        round.addedMap = round.noteheads;
+        round.addedHeads = (added?.notes ?? []).map(note => round.noteheads.get(note)).filter(Boolean);
+        for (const head of round.addedHeads) head.classList.add("added-note");
+      }
     }
     for (const head of round.marked) head.classList.remove("expected-note");
     const notes = round.steps[round.index]?.notes ?? [];
@@ -929,16 +1011,6 @@ async function loadScore(source, metadata, choice) {
     previous?.clear();
     pressed.clear();
     libraryChoice = choice;
-    if (choice === "file") {
-      let option = ui.library.querySelector('[value="file"]');
-      if (!option) {
-        option = new Option("", "file");
-        ui.library.add(option);
-      }
-      option.textContent = metadata.filename;
-    } else {
-      ui.library.querySelector('[value="file"]')?.remove();
-    }
     const sheet = candidate.Sheet;
     ui.title.textContent = metadata.title || sheet.TitleString || metadata.filename;
     ui.composer.textContent = metadata.composer ?? sheet.ComposerString;
@@ -966,7 +1038,6 @@ async function loadScore(source, metadata, choice) {
     ui["score-error"].textContent = "Could not open this score. Try a valid .musicxml, .xml or .mxl file.";
     ui["score-error"].hidden = false;
   } finally {
-    ui.library.value = libraryChoice;
     loading = false;
     updateControls();
   }
@@ -1542,7 +1613,8 @@ function drawRoundTiming(timing) {
   const dialog = ui["round-timing"];
   dialog.timing = timing;
   const view = ui["round-timing-score"];
-  const steps = (plusOne ?? speedPractice).steps.slice(timing.start ?? 0);
+  const start = timing.start ?? 0;
+  const steps = (plusOne ?? speedPractice).steps.slice(start, start + timing.offsets.length);
   const relative = timing.fitted || timingRelative;
   const firstBar = steps[0].bar;
   const source = ui.score.querySelector("svg");
@@ -1713,10 +1785,17 @@ function syncSpeedMidi() {
   saveActivePractice();
 }
 
-function startPlusOneRound(start) {
-  const lengthChanged = plusOne.start !== start;
-  plusOne.start = start;
-  plusOne.index = start;
+function roundLength(round) {
+  return (round.end ?? round.steps.length) - round.start;
+}
+
+function startPlusOneRound(length, clean = 0) {
+  stopRoundPreview();
+  const lengthChanged = roundLength(plusOne) !== length;
+  plusOne.start = plusOne.forward ? 0 : plusOne.steps.length - length;
+  plusOne.end = plusOne.start + length;
+  plusOne.index = plusOne.start;
+  plusOne.clean = clean;
   plusOne.played = [];
   plusOne.wrongNotes = 0;
   saveActivePractice();
@@ -1727,7 +1806,10 @@ function startPlusOneRound(start) {
 function saveActivePractice() {
   try {
     if (plusOne) {
-      sessionStorage.setItem("notesee-active-practice", JSON.stringify({ scoreIdentity, selection, start: plusOne.start }));
+      sessionStorage.setItem("notesee-active-practice", JSON.stringify({
+        scoreIdentity, selection, size: roundLength(plusOne), forward: plusOne.forward,
+        goal: Number(ui["plus-one-goal"].value), clean: plusOne.clean,
+      }));
     } else if (speedPractice) {
       const { percent, previousTempos, bestPercent, retryIncrease, streak, failures, advanced, waiting, index, played, pausedAt,
         failure, outputId, reconnect } = speedPractice;
@@ -1761,12 +1843,16 @@ function restoreActivePractice() {
   first = start;
   selection = saved.selection;
   if (saved.mode === "speed") enterSpeedPractice(saved);
-  else setZenMode(true, true, saved.start);
+  else {
+    ui["build-direction"].value = saved.forward === true ? "forward" : "backward";
+    ui["plus-one-goal"].value = [1, 2, 3].includes(saved.goal) ? String(saved.goal) : "0";
+    setZenMode(true, true, saved);
+  }
 }
 
 function changePlusOneLength(change) {
-  const start = plusOne.start - change;
-  if (start >= 0 && start < plusOne.steps.length) startPlusOneRound(start);
+  const length = roundLength(plusOne) + change;
+  if (length >= 1 && length <= plusOne.steps.length) startPlusOneRound(length);
 }
 
 function scorePracticeRound(steps, played, wrongNotes) {
@@ -1877,7 +1963,16 @@ function showSpeedIssues(round) {
     counts.textContent = [wrong && (wrong + (wrong === 1 ? " wrong-note error" : " wrong-note errors")),
       timing && (timing + (timing === 1 ? " timing miss" : " timing misses"))].filter(Boolean).join(" · ");
     const row = document.createElement("li");
-    row.append(location, counts);
+    const practise = document.createElement("button");
+    practise.className = "secondary";
+    practise.textContent = "Practice bar " + shownBar(step.bar);
+    practise.addEventListener("click", () => {
+      ui["speed-issues"].close();
+      setZenMode(false);
+      selection = { start: step.bar, end: step.bar };
+      enterSpeedPractice();
+    });
+    row.append(location, counts, practise);
     return row;
   });
   ui["speed-issues-list"].replaceChildren(...rows);
@@ -1896,7 +1991,7 @@ function scoreBand(value) {
 function matchingRoundScores() {
   const round = plusOne ?? speedPractice;
   if (!round) return [];
-  const steps = round.steps.length - round.start;
+  const steps = roundLength(round);
   return round.scores.filter((score) => score.steps === steps);
 }
 
@@ -1989,7 +2084,7 @@ function showPlusOneScore(score) {
 
 function recordRoundScore(score) {
   const round = plusOne ?? speedPractice;
-  round.scores.push({ ...score, steps: round.steps.length - round.start });
+  round.scores.push({ ...score, steps: roundLength(round) });
   try {
     sessionStorage.setItem("notesee-rounds:" + round.historyKey, JSON.stringify(round.scores));
   } catch {
@@ -2090,15 +2185,47 @@ function playSuccessSound() {
   if (!playPracticeMidiCue(pitches, 88)) playPracticeTones([72, 76, 79], 0.075);
 }
 
+let previewTimer;
+
+function stopRoundPreview() {
+  clearTimeout(previewTimer);
+  previewTimer = undefined;
+  ui["plus-one-listen"].classList.remove("stopping");
+  ui["plus-one-listen"].textContent = "Listen";
+}
+
+function previewRound() {
+  if (previewTimer !== undefined) return stopRoundPreview();
+  preparePracticeAudio();
+  const { steps, start, end } = plusOne;
+  const began = performance.now();
+  ui["plus-one-listen"].classList.add("stopping");
+  ui["plus-one-listen"].textContent = "Stop";
+  function play(index) {
+    playPracticeTones(steps[index].pitches);
+    if (index + 1 === end) previewTimer = setTimeout(stopRoundPreview, 150);
+    else {
+      const due = began + steps[index + 1].onset - steps[start].onset;
+      previewTimer = setTimeout(() => play(index + 1), Math.max(0, due - performance.now()));
+    }
+  }
+  play(start);
+}
+
 function advancePlusOne(time) {
   plusOne.played.push(time);
   plusOne.index++;
-  if (plusOne.index === plusOne.steps.length) {
-    const steps = plusOne.steps.slice(plusOne.start);
+  if (plusOne.index === plusOne.end) {
+    const steps = plusOne.steps.slice(plusOne.start, plusOne.end);
     recordRoundScore({ ...scorePracticeRound(steps, plusOne.played, plusOne.wrongNotes),
       timing: fittedRoundTiming(steps, plusOne.played, plusOne.start) });
-    playSuccessSound();
-    startPlusOneRound(Math.max(0, plusOne.start - 1));
+    const clean = plusOne.wrongNotes ? 0 : plusOne.clean + 1;
+    if (clean >= Number(ui["plus-one-goal"].value)) {
+      playSuccessSound();
+      startPlusOneRound(Math.min(steps.length + 1, plusOne.steps.length));
+    } else {
+      startPlusOneRound(steps.length, clean);
+    }
   } else {
     showRoundStep(plusOne);
   }
@@ -2157,6 +2284,32 @@ function midiPitch(note) {
   return note.Pitch.getHalfTone() + 12;
 }
 
+const midiToggles = document.querySelectorAll(".midi-toggle");
+
+function showMidiPanel(toggle, show) {
+  byId(toggle.getAttribute("aria-controls")).hidden = !show;
+  toggle.setAttribute("aria-expanded", String(show));
+}
+
+function updateMidiPanel() {
+  const connected = inputs.size > 0;
+  const devices = [...inputs].map(input => input.name || "MIDI keyboard").join(", ");
+  for (const toggle of midiToggles) {
+    toggle.title = devices;
+    // Keep an open panel open while notes arrive or another device joins.
+    if (toggle.hidden === !connected) continue;
+    const panel = byId(toggle.getAttribute("aria-controls"));
+    const restoreFocus = connected ? panel.contains(document.activeElement) : document.activeElement === toggle;
+    toggle.hidden = !connected;
+    if (toggle === ui["midi-toggle"]) {
+      if (connected) toggle.before(ui.play);
+      else ui.connect.before(ui.play);
+    }
+    showMidiPanel(toggle, !connected);
+    if (restoreFocus) (connected ? toggle : panel.querySelector("button")).focus({ preventScroll: true });
+  }
+}
+
 function updateMidiStatus() {
   ui.connect.disabled = loading || !renderer || connecting;
   ui.connect.textContent = connecting ? "Connecting…" : access ? "Disconnect MIDI" : "Connect MIDI";
@@ -2174,15 +2327,22 @@ function updateMidiStatus() {
     ui["plus-one-connect"].textContent = ui.connect.textContent;
     const { steps, start, index } = plusOne;
     ui["plus-one-restart"].disabled = !steps.length;
-    ui["plus-one-add"].disabled = start === 0;
-    ui["plus-one-remove"].disabled = start + 1 >= steps.length;
+    const length = roundLength(plusOne);
+    const goal = Number(ui["plus-one-goal"].value);
+    ui["plus-one-add"].disabled = length === steps.length;
+    ui["plus-one-remove"].disabled = length <= 1;
+    ui["plus-one-listen"].disabled = !length || !window.AudioContext;
+    ui["plus-one-progress"].max = steps.length || 1;
+    ui["plus-one-progress"].value = length;
+    ui["plus-one-length"].textContent = (plusOne.forward ? "From start" : "From end") +
+      " · " + length + " / " + steps.length + " steps" + (goal ? " · " + plusOne.clean + "/" + goal + " clean" : "");
     let status;
     if (!steps.length) status = "No playable notes in this selection.";
     else if (midiMessage) status = midiMessage;
     else {
       const prompt = inputs.size ? "Play " : "Connect a MIDI keyboard to play ";
-      const round = start ? "Round " + (steps.length - start) + " of " + steps.length : "Full selection";
-      status = round + " · Step " + (index - start + 1) + " · " + prompt + expected.map(noteName).join(" + ");
+      status = (length === steps.length ? "Full selection · " : "") +
+        "Step " + (index - start + 1) + " · " + prompt + expected.map(noteName).join(" + ");
     }
     if (ui["plus-one-status"].textContent !== status) ui["plus-one-status"].textContent = status;
   }
@@ -2208,6 +2368,11 @@ function updateMidiStatus() {
     const increase = speedTempoIncrease(speedPractice);
     const step = increase ? "Next step +" + bpm(target * increase / 100) + " BPM" : "Written tempo reached";
     if (ui["speed-step"].textContent !== step) ui["speed-step"].textContent = step;
+    const complete = percent === 100 && streak === 3;
+    ui["speed-controls"].classList.toggle("target-met", complete);
+    const goal = increase ? "Next " + bpm(target * (percent + increase) / 100) + " BPM"
+      : complete ? "Target met ✓" : "At target";
+    if (ui["speed-goal"].textContent !== goal) ui["speed-goal"].textContent = goal;
     const runs = ui["speed-runs"];
     const lowered = failure === "tempo-lowered" || failure === "starting-tempo-lowered";
     const runBalance = streak - failures;
@@ -2215,7 +2380,8 @@ function updateMidiStatus() {
       runs.setAttribute("aria-valuenow", runBalance);
       runs.setAttribute("aria-valuetext", runBalance === 0 ? "No consecutive runs"
         : streak ? streak + " of 3 clean runs" : failures + " of 3 failed runs");
-      runs.style.setProperty("--run-angle", (28 * runBalance) + "deg");
+      runs.classList.toggle("failed", runBalance < 0);
+      for (const [index, dot] of [...runs.children].entries()) dot.classList.toggle("filled", index < Math.abs(runBalance));
       ui["speed-runs-value"].textContent = streak + "/3";
       ui["speed-failures-value"].textContent = failures + "/3";
     }
@@ -2243,7 +2409,8 @@ function updateMidiStatus() {
     }
     if (ui["speed-status"].textContent !== status) ui["speed-status"].textContent = status;
   }
-  ui.play.disabled = !playback && (loading || !renderer || !ui["midi-output"].value);
+  ui.play.disabled = !playback && (loading || !renderer || (!ui["midi-output"].value && !window.AudioContext));
+  ui.play.classList.toggle("stopping", Boolean(playback));
   ui.play.textContent = playback ? "Stop" : "Play";
   ui["midi-output"].disabled = Boolean(playback);
   const lastNote = ui["midi-last-note"];
@@ -2288,7 +2455,7 @@ function handleMidi(event) {
   const echoExpiry = practiceCueEchoes.get(cueKey);
   if (practiceCueEchoes.delete(cueKey) && echoExpiry >= performance.now()) return;
   const visualizing = ui["piano-visualizer"].open;
-  if (ui["playing-stats"].open) return;
+  if (ui["playing-stats"].open || ui["library-dialog"].open) return;
   if (visualizing || (!loading && !playback && scoreIdentity)) {
     const mode = visualizing ? "visualizer" : speedPractice ? "speed" : plusOne ? "plusOne" : zenMode ? "zen" : "reader";
     const context = visualizing ? { song: "", title: "Free play", mode }
@@ -2311,6 +2478,7 @@ function handleMidi(event) {
     return;
   }
 
+  if (previewTimer !== undefined) stopRoundPreview();
   if (!expected.includes(pitch)) {
     if (speedPractice) {
       restartSpeedRound(pitch, notes);
@@ -2322,6 +2490,8 @@ function handleMidi(event) {
   }
   if (!notes.has(pitch)) notes.set(pitch, event.timeStamp);
   if (expected.every((key) => notes.has(key))) {
+    const round = speedPractice ?? plusOne;
+    playingStats.matchBar(scoreIdentity, round ? round.steps[round.index].bar : practice.CurrentMeasureIndex);
     if (speedPractice) {
       advanceSpeedRound(Math.min(...expected.map((key) => notes.get(key))));
       return;
@@ -2344,7 +2514,7 @@ function refreshInputs() {
   const select = ui["midi-output"];
   const selected = getPreference("midi-output") || select.value;
   const outputs = [...access.outputs.values()].filter((output) => output.state === "connected");
-  select.replaceChildren(new Option(outputs.length ? "Choose MIDI output" : "No MIDI output", ""),
+  select.replaceChildren(new Option(window.AudioContext ? "Browser audio" : "Choose MIDI output", ""),
     ...outputs.map((output) => new Option(output.name || "MIDI output", output.id)));
   select.hidden = false;
   select.value = outputs.some((output) => output.id === selected) ? selected
@@ -2367,6 +2537,7 @@ function refreshInputs() {
     input.addEventListener("midimessage", handleMidi);
     inputs.add(input);
   }
+  updateMidiPanel();
   syncSpeedMidi();
   if (practice && inputs.size) followPosition();
   else {
@@ -2406,6 +2577,7 @@ async function toggleMidi() {
       input.close().catch(console.error);
     }
     inputs.clear();
+    updateMidiPanel();
     pressed.clear();
     access = undefined;
     ui["midi-output"].value = "";
@@ -2839,10 +3011,53 @@ function syncPlaybackPedal(current) {
   current.pedalDown = down;
 }
 
+// Use the score's MIDI event stream for browser playback, including sustain and repeated attacks.
+function browserOutput() {
+  const voices = new Map();
+  let sustain = false;
+  function release(pitch) {
+    const voice = voices.get(pitch);
+    if (!voice) return;
+    const now = practiceAudio.currentTime;
+    voice.gain.setTargetAtTime(0, now, 0.02);
+    voice.tone.stop(now + 0.12);
+    voices.delete(pitch);
+  }
+  return {
+    state: "connected",
+    async open() {
+      preparePracticeAudio();
+      await practiceAudio.resume();
+    },
+    send([command, pitch, velocity]) {
+      if (command === 0xb0) {
+        sustain = velocity > 0;
+        if (!sustain) for (const [key, voice] of voices) if (voice.lifted) release(key);
+      } else if (command === 0x80) {
+        if (sustain && voices.has(pitch)) voices.get(pitch).lifted = true;
+        else release(pitch);
+      } else if (command === 0x90) {
+        release(pitch);
+        const tone = practiceAudio.createOscillator();
+        const { currentTime: now } = practiceAudio;
+        const envelope = practiceAudio.createGain();
+        tone.type = "triangle";
+        tone.frequency.value = 440 * 2 ** ((pitch - 69) / 12);
+        envelope.gain.setValueAtTime(0, now);
+        envelope.gain.linearRampToValueAtTime(0.13 * velocity / 127, now + 0.008);
+        envelope.gain.setTargetAtTime(0, now + 0.01, 1.2);
+        tone.connect(envelope).connect(practiceAudio.destination);
+        tone.start();
+        voices.set(pitch, { tone, gain: envelope.gain });
+      }
+    },
+  };
+}
+
 function playbackFailed(error) {
   console.error(error);
   stopPlayback();
-  ui["midi-playback-status"].textContent = "Could not play to the selected MIDI output.";
+  ui["midi-playback-status"].textContent = "Could not play through the selected audio output.";
 }
 
 function attachMidiTimer(current, tick, isCurrent) {
@@ -2872,7 +3087,8 @@ async function togglePlayback() {
     stopPlayback();
     return;
   }
-  const output = access?.outputs.get(ui["midi-output"].value);
+  const outputId = ui["midi-output"].value;
+  const output = outputId ? access?.outputs.get(outputId) : browserOutput();
   if (!output || !renderer || loading || zenMode) return;
   playingStats.stop();
   const range = selection;
@@ -2937,7 +3153,15 @@ async function togglePlayback() {
         }
         const nextDelay = schedule[nextEvent]?.delay ?? duration;
         if (nextEvent === schedule.length && elapsed >= duration) {
-          stopPlayback();
+          if (range && range === selection && ui.loop.checked && duration > 0) {
+            current.writtenPedalDown = false;
+            syncPlaybackPedal(current);
+            nextEvent = 0;
+            current.startTime += duration;
+            scheduleMidiTick(current, playbackTick, 0);
+          } else {
+            stopPlayback();
+          }
         } else {
           const delay = Math.max(0, current.startTime + nextDelay - performance.now());
           scheduleMidiTick(current, playbackTick, delay);
@@ -2960,13 +3184,41 @@ ui.file.addEventListener("change", () => {
   if (file) loadScore(file, { filename: file.name }, "file");
   ui.file.value = "";
 });
-ui.library.addEventListener("change", async () => {
-  const choice = ui.library.value;
-  if (!Object.hasOwn(starterScores, choice)) return;
+ui.library.addEventListener("click", () => {
+  playingStats.stop();
+  libraryTimes = playingStats.summary();
+  ui["library-search"].value = "";
+  renderLibrary();
+  ui["library-dialog"].showModal();
+});
+ui["library-import"].addEventListener("click", () => {
+  ui["library-dialog"].close();
+  ui.file.click();
+});
+ui["library-search"].addEventListener("input", renderLibrary);
+ui["library-dialog"].addEventListener("keydown", event => {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  const search = ui["library-search"];
+  const rows = [...ui["library-results"].querySelectorAll("button")];
+  const index = rows.indexOf(event.target);
+  if (event.target !== search && index < 0) return;
+  if (event.key === "Enter" && event.target === search) {
+    event.preventDefault();
+    rows[0]?.click();
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = index + (event.key === "ArrowDown" ? 1 : -1);
+    (next < 0 ? search : rows[next])?.focus();
+  }
+});
+ui["library-results"].addEventListener("click", async event => {
+  const choice = event.target.closest("button")?.dataset.score;
+  if (!choice) return;
+  ui["library-dialog"].close();
+  if ((choice === libraryChoice && renderer) || !Object.hasOwn(starterScores, choice)) return;
   await loadScore(starterScore(choice), starterScores[choice], choice);
   if (libraryChoice === choice && ui["score-error"].hidden) {
     setPreference("opens:" + choice, scoreOpenCount(choice) + 1);
-    populateLibrary();
   }
 });
 ui.previous.addEventListener("click", () => goToPage(pageIndex - 1));
@@ -3086,6 +3338,9 @@ selectionHandles.addEventListener("keydown", (event) => {
 });
 ui.smaller.addEventListener("click", () => changeZoom(-10));
 ui.larger.addEventListener("click", () => changeZoom(10));
+for (const toggle of midiToggles) {
+  toggle.addEventListener("click", () => showMidiPanel(toggle, toggle.getAttribute("aria-expanded") !== "true"));
+}
 ui.connect.addEventListener("click", toggleMidi);
 ui.play.addEventListener("click", togglePlayback);
 ui["midi-output"].addEventListener("change", () => {
@@ -3200,7 +3455,9 @@ ui["speed-output"].addEventListener("change", () => {
   changeSpeedOutput();
 });
 
-ui["plus-one-restart"].addEventListener("click", () => startPlusOneRound(plusOne.steps.length - 1));
+ui["plus-one-listen"].addEventListener("click", previewRound);
+ui["plus-one-goal"].addEventListener("change", () => startPlusOneRound(roundLength(plusOne)));
+ui["plus-one-restart"].addEventListener("click", () => startPlusOneRound(1));
 ui["plus-one-add"].addEventListener("click", () => changePlusOneLength(1));
 ui["plus-one-remove"].addEventListener("click", () => changePlusOneLength(-1));
 ui["leave-zen"].addEventListener("click", () => setZenMode(false));
@@ -3229,9 +3486,18 @@ ui["round-card"].addEventListener("keydown", (event) => {
   }
 });
 
+ui["open-shortcuts"].addEventListener("click", () => ui.shortcuts.showModal());
+
 document.addEventListener("keydown", (event) => {
-  if (ui["playing-stats"].open || ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (ui.shortcuts.open || ui["library-dialog"].open || ui["playing-stats"].open || ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
+  if (document.querySelector(":popover-open")) return;
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === "?" && !event.repeat && !event.target.closest("input:not([type=range]), select, [contenteditable]")) {
+    event.preventDefault();
+    ui.shortcuts.showModal();
+    return;
+  }
+  if (event.shiftKey) return;
   if (event.target.closest(".rehearsal-mark") && event.key === " ") return;
   const editing = event.target.closest("input, select, [contenteditable]");
   const key = event.key.toLowerCase();
@@ -3244,7 +3510,7 @@ document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
       setZenMode(false);
-    } else if (plusOne && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    } else if (!editing && plusOne && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
       changePlusOneLength(event.key === "ArrowLeft" ? 1 : -1);
     } else if (!editing && !loading && !event.repeat && /^[1-9]$/.test(key)) {
@@ -3262,17 +3528,14 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (editing) return;
+  if (key === " " && event.target.closest("button:focus-visible")) return;
   if ((event.code === "Space" || key === " ") && !ui.play.disabled) {
     event.preventDefault();
     if (!event.repeat) ui.play.click();
     return;
   }
   if (key === "escape" && selection) {
-    selection = undefined;
-    selectionAnchor = undefined;
-    barDrag = undefined;
-    edgeDrag = undefined;
-    updateBarSelection();
+    clearSelection();
     return;
   }
   if (key === "z" && !event.repeat && !ui.zen.disabled) {
@@ -3299,7 +3562,6 @@ new ResizeObserver(() => {
   updateControls();
 }).observe(ui.frame);
 
-populateLibrary();
 loadRecentScore().then(() => {
   restoreActivePractice();
   if (access || connecting) return;

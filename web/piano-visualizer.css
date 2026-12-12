@@ -16,7 +16,8 @@
 
 #piano-visualizer::backdrop { background: #080b17; }
 
-#visualizer-canvas {
+#visualizer-sky, #visualizer-bloom, #visualizer-canvas {
+  object-fit: cover;
   position: absolute;
   inset: 0;
   width: 100%;
@@ -28,18 +29,19 @@
   position: relative;
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   gap: 12px 24px;
-  padding: max(20px, env(safe-area-inset-top)) max(24px, 4vw) 24px;
+  padding: max(14px, env(safe-area-inset-top)) 18px;
   background: linear-gradient(#080b17ed, #080b1700);
 }
 
-.visualizer-header h2 {
-  margin: 0;
-  font-size: clamp(1.25rem, 3vw, 2rem);
-  font-weight: 580;
-  letter-spacing: -.035em;
+.visualizer-header h2, #visualizer-status[data-connected="true"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .visualizer-actions {
@@ -71,18 +73,6 @@
 }
 
 #visualizer-status:empty { display: none; }
-#visualizer-status[data-connected="true"]::before {
-  content: "";
-  display: inline-block;
-  vertical-align: .08em;
-  width: .48rem;
-  height: .48rem;
-  margin-inline-end: .5rem;
-  border-radius: 50%;
-  background: #81f4d0;
-  box-shadow: 0 0 10px #81f4d080;
-}
-
 .visualizer-pedal {
   padding: 3px 8px;
   border: 1px solid #599f98;
@@ -95,16 +85,17 @@
 
 .visualizer-prompt {
   position: absolute;
-  inset: 41% 20px auto;
+  inset: auto 20px 17%;
   margin: 0;
   text-align: center;
-  color: #d3ddff;
-  font-size: clamp(1rem, 2.8vw, 1.65rem);
+  color: #a4afcd;
+  text-shadow: 0 2px 12px #020417;
+  font-size: .95rem;
   letter-spacing: -.02em;
   pointer-events: none;
 }
 
-.visualizer-notes {
+.visualizer-footer {
   position: absolute;
   inset: auto max(16px, 5vw) max(10px, env(safe-area-inset-bottom));
   display: flex;
@@ -112,6 +103,14 @@
   justify-content: center;
   gap: 5px 8px;
   pointer-events: none;
+  align-items: center;
+}
+
+.visualizer-notes {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px 8px;
 }
 
 .visualizer-notes span {
@@ -132,3 +131,14 @@
 }
 
 #visualizer-effect { width: auto; appearance: auto; padding: 7px 10px; background: #141d34; color: #eef2ff; border-color: #57688d; }
+
+#piano-visualizer.immersive { cursor: none; }
+#piano-visualizer.immersive :is(.visualizer-header, .visualizer-footer) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .visualizer-header, .visualizer-footer { transition: opacity 150ms ease-out; }
+  #piano-visualizer.immersive :is(.visualizer-header, .visualizer-footer) { transition-duration: 650ms; }
+}

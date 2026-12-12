@@ -6,46 +6,86 @@
   <meta name="description" content="Read piano scores by page, focus on a passage in Zen mode, and practice with a MIDI keyboard.">
   <meta name="theme-color" content="#221d28">
   <title>Notesee | Piano score reader</title>
-  <link rel="stylesheet" href="./style.css?v=playing-stats">
-  <link rel="stylesheet" href="./piano-visualizer.css?v=pedal-indicators">
+  <link rel="stylesheet" href="./style.css?v=polish">
+  <link rel="stylesheet" href="./piano-visualizer.css?v=native-orbits">
   <script defer src="./vendor/opensheetmusicdisplay.min.js"></script>
-  <script defer src="./scores.js"></script>
-  <script defer src="./piano-visualizer.js?v=abstract-effects"></script>
-  <script defer src="./playing-stats.js"></script>
-  <script defer src="./app.js?v=playing-stats"></script>
+  <script defer src="./scores.js?v=polish"></script>
+  <script defer src="./piano-visualizer.js?v=dithered-orbits"></script>
+  <script defer src="./playing-stats.js?v=polish"></script>
+  <script defer src="./app.js?v=polish"></script>
 </head>
 <body>
   <header class="masthead">
     <div class="wrap header-inner">
       <span class="brand"><span class="mark" aria-hidden="true">♫</span>Notesee</span>
+      <div class="piece">
+        <div class="score-picker">
+          <h1 id="title">Träumerei</h1>
+          <button id="library" type="button" aria-label="Score library" aria-haspopup="dialog" aria-controls="library-dialog" title="Choose a score" disabled></button>
+        </div>
+        <div class="credits"><span id="composer">Robert Schumann</span><span id="subtitle"></span></div>
+      </div>
       <div class="header-actions">
-        <label class="theme-picker">
-          <select id="theme" aria-label="Theme" aria-keyshortcuts="T" title="Press T to cycle themes">
-            <option value="light">Light</option>
-            <option value="paper">Warm Paper</option>
-            <option value="dark">Charcoal</option>
-          </select>
-        </label>
         <button id="open-stats" class="outline" type="button" aria-haspopup="dialog" aria-controls="playing-stats">Stats</button>
         <button id="open-passages" class="outline" type="button" aria-haspopup="dialog" aria-controls="passage-dialog" disabled>Passages</button>
         <button id="open-visualizer" class="outline" type="button" aria-haspopup="dialog" aria-controls="piano-visualizer">Piano Visualizer</button>
-        <button id="open" class="outline" type="button">Open MusicXML</button>
+        <button type="button" class="outline" popovertarget="more-tools" aria-label="More options">•••</button>
+        <div id="more-tools" popover>
+          <button id="open" class="secondary" type="button" popovertarget="more-tools" popovertargetaction="hide">Open MusicXML</button>
+          <label class="picker">Theme
+            <select id="theme" aria-keyshortcuts="T" title="Press T to cycle themes">
+              <option value="light">Light</option>
+              <option value="paper">Warm Paper</option>
+              <option value="dark">Charcoal</option>
+            </select>
+          </label>
+        </div>
       </div>
       <input id="file" type="file" accept=".musicxml,.xml,.mxl" hidden>
     </div>
   </header>
 
   <main class="wrap">
-    <section class="piece" aria-labelledby="title">
-      <div>
-        <p id="composer" class="composer">Robert Schumann</p>
-        <h1 id="title">Träumerei</h1>
-        <p id="subtitle" class="muted">BWV 846 · The Well-Tempered Clavier, Book I</p>
+    <dialog id="shortcuts" class="round-dialog" aria-labelledby="shortcuts-title">
+      <header class="round-details-header">
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+        <form method="dialog"><button class="secondary" autofocus>Close</button></form>
+      </header>
+      <h3>Score reader</h3>
+      <dl>
+        <dt>Previous or next page</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+        <dt>Play or stop</dt><dd><kbd>Space</kbd></dd>
+        <dt>Open Zen</dt><dd><kbd>Z</kbd></dd>
+        <dt>Clear selection</dt><dd><kbd>Esc</kbd></dd>
+      </dl>
+      <h3>Zen and practice</h3>
+      <dl>
+        <dt>Previous or next bar in Zen</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+        <dt>Add or remove a step in +1</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+        <dt>Set visible bars</dt><dd><kbd>1</kbd> – <kbd>9</kbd></dd>
+        <dt>Exit practice or Zen</dt><dd><kbd>Esc</kbd></dd>
+      </dl>
+      <h3>General</h3>
+      <dl>
+        <dt>Cycle themes</dt><dd><kbd>T</kbd></dd>
+        <dt>Show shortcuts</dt><dd><kbd>?</kbd></dd>
+      </dl>
+    </dialog>
+
+    <dialog id="library-dialog" class="round-dialog" aria-labelledby="library-title">
+      <header class="round-details-header">
+        <h2 id="library-title">Score library</h2>
+        <form method="dialog"><button class="secondary">Close</button></form>
+      </header>
+      <input id="library-search" type="search" aria-label="Search scores" placeholder="Search title, composer or arrangement" autocomplete="off" autofocus>
+      <div id="library-results"></div>
+      <div class="library-footer">
+        <div><span id="library-count" role="status"></span>
+          <small>Bars count once you match a note or chord on MIDI.</small>
+        </div>
+        <button id="library-import" type="button" class="secondary">Open MusicXML</button>
       </div>
-      <label class="picker">Score library
-        <select id="library" disabled></select>
-      </label>
-    </section>
+    </dialog>
 
     <dialog id="playing-stats" class="round-dialog" aria-labelledby="playing-stats-title">
       <header class="round-details-header">
@@ -79,27 +119,36 @@
 
     <section class="reader" aria-label="Sheet music reader">
       <div class="toolbar">
-        <p id="range" class="range" aria-live="polite">Loading score…</p>
+        <div class="navigation" role="group" aria-label="Page navigation">
+          <button type="button" id="previous" class="secondary" aria-label="Previous page" title="Previous page (←)" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <div class="position">
+            <p id="range" aria-live="polite">Loading score…</p>
+            <span id="position"></span>
+          </div>
+          <input type="range" id="jump" min="1" value="1" max="1" aria-label="Go to page" disabled>
+          <button type="button" id="next" class="secondary" aria-label="Next page" title="Next page (→)" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
         <div class="tools">
           <div class="zoom" role="group" aria-label="Score zoom">
-            <button type="button" id="smaller" aria-label="Zoom out" disabled>−</button>
+            <button type="button" id="smaller" title="Zoom out" aria-label="Zoom out" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
             <output id="zoom">100%</output>
-            <button type="button" id="larger" aria-label="Zoom in" disabled>+</button>
+            <button type="button" id="larger" title="Zoom in" aria-label="Zoom in" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
           </div>
-          <button type="button" id="zen" class="secondary" aria-keyshortcuts="Z" aria-describedby="selection-status" disabled>Open in Zen</button>
-          <button type="button" id="plus-one" class="secondary" aria-describedby="selection-status" disabled>Practice +1</button>
-          <button type="button" id="speed" class="secondary" aria-describedby="selection-status" disabled>Practice speed</button>
+          <button type="button" class="secondary" popovertarget="mode-help">Practice guide</button>
+          <button type="button" class="secondary" id="open-shortcuts" aria-controls="shortcuts" aria-haspopup="dialog" aria-keyshortcuts="?" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+          <div id="mode-help" popover>
+            <h2>Practice guide</h2>
+            <p><strong>Zen</strong> enlarges the selection or the whole piece. Use the arrow keys to move and 1–9 to set the number of bars.</p>
+            <p><strong>Follow</strong> the score by connecting a MIDI keyboard. The cursor advances as you play.</p>
+            <p>Select bars for more options.</p>
+            <p><strong>Loop</strong> repeats the passage when you press Play.</p>
+            <p><strong>Practice +1</strong> adds one step at a time from either end. A clean run has no wrong notes.</p>
+            <p><strong>Speed</strong> raises the tempo after three clean runs in time with the metronome.</p>
+          </div>
+          <button type="button" id="midi-toggle" class="secondary midi-toggle" aria-label="Connected MIDI keyboard settings" aria-controls="midi-panel" aria-expanded="false" hidden>MIDI</button>
+          <button type="button" id="zen" class="secondary" aria-keyshortcuts="Z" title="Focus on the selection or full score (Z)" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>Zen</button>
         </div>
       </div>
-      <div class="navigation" aria-label="Page navigation">
-        <button type="button" id="previous" class="secondary" disabled>Previous page</button>
-        <div class="position">
-          <input type="range" id="jump" min="1" value="1" max="1" aria-label="Go to page" disabled>
-          <span id="position" class="muted"></span>
-        </div>
-        <button type="button" id="next" class="primary" disabled>Next page</button>
-      </div>
-      <p id="selection-status" class="selection-status" role="status">Drag across bars or choose the first and last bar.</p>
       <div id="practice-summary" class="practice-summary">
         <section id="plus-one-results" class="plus-one-results" aria-label="Last round score" hidden>
           <div id="round-card" class="round-score-card">
@@ -125,9 +174,10 @@
             <span id="speed-step"></span>
           </div>
           <div class="speed-streak">
-            <div id="speed-runs" class="run-gauge" role="meter" aria-label="Consecutive runs"
+            <strong id="speed-goal" role="status"></strong>
+            <div id="speed-runs" role="meter" aria-label="Consecutive runs"
               aria-valuemin="-3" aria-valuemax="3" aria-valuenow="0" aria-valuetext="No consecutive runs">
-              <span class="run-gauge-needle" aria-hidden="true"></span>
+              <i></i><i></i><i></i>
             </div>
             <div class="run-gauge-labels" aria-hidden="true">
               <span>Failed <strong id="speed-failures-value">0/3</strong></span>
@@ -157,14 +207,25 @@
       </ul>
       <section id="plus-one-panel" class="practice-panel" aria-labelledby="plus-one-title" hidden>
         <div>
-          <h2 id="plus-one-title">+1 practice</h2>
+          <h2 id="plus-one-title">+1 practice <span id="plus-one-length"></span></h2>
+          <progress id="plus-one-progress" aria-label="Steps in this round"></progress>
           <p id="plus-one-status" role="status"></p>
         </div>
         <div class="midi-controls">
+          <select id="plus-one-goal" aria-label="When to add a step">
+            <option value="0">Every round</option>
+            <option value="1">After 1 clean run</option>
+            <option value="2">After 2 clean runs</option>
+            <option value="3">After 3 clean runs</option>
+          </select>
+          <button type="button" id="plus-one-listen" class="secondary">Listen</button>
           <button type="button" id="plus-one-add" class="secondary" aria-keyshortcuts="ArrowLeft"><kbd aria-hidden="true">←</kbd> Add step</button>
           <button type="button" id="plus-one-remove" class="secondary" aria-keyshortcuts="ArrowRight"><kbd aria-hidden="true">→</kbd> Remove step</button>
           <button type="button" id="plus-one-restart" class="secondary">Restart</button>
-          <button type="button" id="plus-one-connect" class="secondary">Connect MIDI</button>
+          <button type="button" id="plus-one-midi-toggle" class="secondary midi-toggle" aria-label="Connected MIDI keyboard settings" aria-controls="plus-one-midi-panel" aria-expanded="false" hidden>MIDI</button>
+          <div class="practice-midi" id="plus-one-midi-panel">
+            <button type="button" id="plus-one-connect" class="secondary">Connect MIDI</button>
+          </div>
         </div>
       </section>
       <section id="speed-panel" class="practice-panel" aria-labelledby="speed-title" hidden>
@@ -176,10 +237,13 @@
           <p id="speed-status" role="status"></p>
         </div>
         <div class="midi-controls">
-          <label class="picker">Practice audio
-            <select id="speed-output"></select>
-          </label>
-          <button type="button" id="speed-connect" class="secondary">Connect MIDI</button>
+          <button type="button" id="speed-midi-toggle" class="secondary midi-toggle" aria-label="Connected MIDI keyboard settings" aria-controls="speed-midi-panel" aria-expanded="false" hidden>MIDI</button>
+          <div class="practice-midi" id="speed-midi-panel">
+            <label class="picker">Practice audio
+              <select id="speed-output"></select>
+            </label>
+            <button type="button" id="speed-connect" class="secondary">Connect MIDI</button>
+          </div>
         </div>
       </section>
       <button type="button" id="leave-zen" class="secondary" hidden>Exit Zen mode</button>
@@ -218,19 +282,33 @@
       <div id="round-timing-score" class="timing-score" tabindex="0" role="region" aria-label="Last round, with each note's timing against the metronome"></div>
     </dialog>
 
-    <section class="practice" aria-labelledby="practice-title">
-      <span class="practice-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-      <div class="practice-copy">
-        <h2 id="practice-title">MIDI practice</h2>
-        <p id="midi-status" role="status">Connect a keyboard to advance as you play.</p>
-        <p id="midi-last-note" hidden></p>
-        <p id="midi-playback-status" role="status"></p>
+    <section class="practice" aria-label="Practice and playback">
+      <div class="selection-tools">
+        <p id="selection-status" role="status">Choose the first and last bar to practise a passage.</p>
+        <div id="selection-actions" hidden>
+          <label class="sustain-control"><input type="checkbox" id="loop"> Loop</label>
+          <select id="build-direction" aria-label="Build +1 passage">
+            <option value="backward">From end</option>
+            <option value="forward">From start</option>
+          </select>
+          <button type="button" id="plus-one" class="primary" title="Learn the selection one step at a time" disabled>Practice +1</button>
+          <button type="button" id="speed" class="secondary" title="Build tempo with clean runs" disabled><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 17a9 9 0 1 1 18 0M12 15l4-6"/></svg>Speed</button>
+          <button type="button" id="save-selection" class="secondary" aria-haspopup="dialog" aria-controls="passage-dialog"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></svg>Save</button>
+          <button type="button" id="clear-selection" class="secondary" title="Clear selection (Esc)"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18L18 6"/></svg>Clear</button>
+        </div>
       </div>
-      <div class="midi-controls">
-        <select id="midi-output" aria-label="MIDI output" hidden></select>
-        <label class="sustain-control"><input type="checkbox" id="sustain" checked> Sustain pedal</label>
-        <button type="button" id="play" class="secondary" aria-keyshortcuts="Space" title="Play the selection or start from the displayed page. Press Space to play or stop." disabled>Play</button>
-        <button type="button" id="connect" class="secondary">Connect MIDI</button>
+      <p id="midi-playback-status" role="status"></p>
+      <div class="transport" id="midi-panel">
+        <div class="practice-copy">
+          <p id="midi-status" role="status">Connect a keyboard to advance as you play.</p>
+          <p id="midi-last-note" hidden></p>
+        </div>
+        <div class="midi-controls">
+          <select id="midi-output" aria-label="Playback output" hidden></select>
+          <label class="sustain-control"><input type="checkbox" id="sustain" checked> Sustain pedal</label>
+          <button type="button" id="play" class="secondary" aria-keyshortcuts="Space" title="Play the selection or start from the displayed page. Press Space to play or stop." disabled>Play</button>
+          <button type="button" id="connect" class="secondary">Connect MIDI</button>
+        </div>
       </div>
     </section>
     <footer><span><kbd>←</kbd> <kbd>→</kbd> Change pages</span><a href="https://musetrainer.github.io/library/">Scores from MuseTrainer</a></footer>
@@ -241,19 +319,20 @@
       <h2 id="visualizer-title">Piano Visualizer</h2>
       <div class="visualizer-actions">
         <select id="visualizer-effect" aria-label="Visual effect">
-          <option value="surface">Folded surface</option>
           <option value="orbits">Orbits</option>
           <option value="cascade">Light cascade</option>
         </select>
         <p id="visualizer-status" role="status"></p>
-        <span id="visualizer-sustain" class="visualizer-pedal" hidden>Sustain</span>
-        <span id="visualizer-sostenuto" class="visualizer-pedal" hidden>Sostenuto</span>
         <button id="visualizer-connect" type="button" autofocus>Connect MIDI</button>
         <form method="dialog"><button type="submit">Close</button></form>
       </div>
     </header>
     <p id="visualizer-prompt" class="visualizer-prompt"></p>
-    <div id="visualizer-notes" class="visualizer-notes" aria-label="Sounding notes"></div>
+    <div class="visualizer-footer">
+      <span id="visualizer-sustain" class="visualizer-pedal" hidden>Sustain</span>
+      <span id="visualizer-sostenuto" class="visualizer-pedal" hidden>Sostenuto</span>
+      <div id="visualizer-notes" class="visualizer-notes" aria-label="Sounding notes"></div>
+    </div>
   </dialog>
 </body>
 </html>

@@ -3,6 +3,7 @@
 const starterScores = {
   "Bach_Minuet_in_G_Major_BWV_Anh._114": {
     title: "Bach Minuet in G Major BWV Anh. 114",
+    bars: 32,
     mxl: `
 UEsDBBQAAAAIAPukoUhJ6EEjbwAAAJ8AAAAWAAAATUVUQS1JTkYvY29udGFpbmVyLnhtbLOxr8jNUShLLSrOzM+zVTLUM1BSSM1Lzk/JzEu3VQoNcdO1ULK3
 47JJzs8rSczMSy2y41JQsCnKzy9Jy8xJLQbxkPgKaaU5OboFiSUZtko56bqGpoYmhkBkpAe0RAmiFqhaH6YcqlsfxTgbfSS7AFBLAwQUAAAACAD7pKFIPJFd
@@ -61,6 +62,8 @@ iSARAAAwQAEAEAAAAAAAAAAAAAAAgIGjAAAAbGctMTUxNDExNDEyLnhtbFBLBQYAAAAAAgACAIIAAADx
   },
   "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin": {
     title: "Prélude in E Minor (2)",
+    bars: 26,
+    catalogCredit: "Frédéric Chopin · Op. 28 No. 4",
     mxl: `
 UEsDBBQAAAgIAKRqOlS5vnq7agAAAJgAAAAWAAAATUVUQS1JTkYvY29udGFpbmVyLnhtbLOxr8jNUShLLSrOzM+zVTLUM1BSSM1Lzk/JzEu3VQoNcdO1ULK3
 47JJzs8rSczMSy2y41JQsCnKzy9Jy8xJLQbxkPgKaaU5OboFiSUZtkrFyflFqXpA05UgioDK9GHqoNr0Ucyx0UeyBABQSwMEFAAACAgApGo6VGjeRaDTJgAA
@@ -181,6 +184,8 @@ SwUGAAAAAAIAAgB7AAAAmCcAAAAA
   },
   "The_Entertainer_-_Scott_Joplin_-_1902": {
     title: "The Entertainer.",
+    bars: 92,
+    catalogCredit: "Scott Joplin",
     mxl: `
 UEsDBBQAAAgIAAqzMFK5vnq7agAAAJgAAAAWAAAATUVUQS1JTkYvY29udGFpbmVyLnhtbLOxr8jNUShLLSrOzM+zVTLUM1BSSM1Lzk/JzEu3VQoNcdO1ULK3
 47JJzs8rSczMSy2y41JQsCnKzy9Jy8xJLQbxkPgKaaU5OboFiSUZtkrFyflFqXpA05UgioDK9GHqoNr0Ucyx0UeyBABQSwMEFAAACAgACrMwUhHAoEcgWgAA
@@ -451,6 +456,7 @@ AgACAHsAAADlWgAAAAA=
     composer: "Robert Schumann",
     subtitle: "Kinderszenen, Op. 15 No. 7",
     catalogTitle: "Träumerei — Robert Schumann",
+    bars: 25,
     mxl: `
 UEsDBBQAAAAIAAAAIQAkVz1NjQAAANMAAAAWAAAATUVUQS1JTkYvY29udGFpbmVyLnhtbE2OQQ7CMAwEvxLlitrANWr6Fyt1haXEjhwHwe8pHAq3Pczs7pKFDYhR3QO1k3Dy
 t/nq3bMW7skP5SjQqUeGij1ajtKQN8mjIlv8YvEs8euiIrZTwf6Lbh+lTA3snrwp4KEq0lxHp3wUeFdxI5js1TB5aK1QBjuuhAdvs2IW3UDx5C8fJ6xL+JsK54X1DVBLAwQU
