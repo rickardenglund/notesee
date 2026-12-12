@@ -469,6 +469,12 @@ kbd { border: 1px solid var(--border); border-radius: 4px; padding-inline: 5px; 
   color: var(--ink);
 }
 .round-dialog::backdrop { background: #0008; }
+.playing-filters { display: flex; flex-wrap: wrap; gap: 12px; }
+.playing-filters .picker { flex: 1 1 9rem; min-width: 0; }
+.playing-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.playing-table th, .playing-table td { border-top: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
+.playing-table th:first-child { overflow-wrap: anywhere; }
+.playing-table td:last-child, .playing-table th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 #speed-issues-list { display: grid; gap: 8px; margin-bottom: 0; padding-left: 1.25rem; }
 #speed-issues-list strong { display: block; }
 #speed-issues-list span { color: var(--muted); }

@@ -347,6 +347,15 @@ async function checkMidiAndPractice({ js, read, key, waitFor, whileHidden, reloa
     Object.defineProperty(event, "timeStamp", { value: ${time} });
     input.dispatchEvent(event);
   })()`);
+  // With nothing selected, Zen opens the whole song and leaves nothing selected on exit.
+  const savedSelection = await read("selection");
+  await js("selection = undefined; updateBarSelection(); updateControls()");
+  assert.deepEqual(await read('[ui.zen.disabled, ui["plus-one"].disabled, ui.speed.disabled]'), [false, true, true]);
+  await js("ui.zen.click()");
+  assert.deepEqual(await read("[zenMode, selection.start, selection.end === measures.length - 1]"), [true, 0, true]);
+  await key("");
+  assert.deepEqual(await read("[zenMode, selection ?? null, zenWholeSong ?? null]"), [false, null, null]);
+  await js(`selection = ${JSON.stringify(savedSelection)}; updateBarSelection(); updateControls()`);
   await js("ui.zen.click()");
   const messagesBeforeWrongNote = await js("sent.length");
   await note(61, 1);
@@ -730,6 +739,8 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js('ui.score.querySelectorAll(".speed-issue-note").length'), 0);
   await click("#speed");
   assert.equal(await js('ui["speed-issues-button"].textContent'), "Trouble spots (2)");
+  assert.equal(await js('ui["speed-bpm"].value'), "450 / 600 BPM");
+  assert.equal(await js('ui["speed-tempo-gauge"].title'), "Fastest clean run: 600 BPM");
   await key("\uE00C");
   await click("#plus-one");
   await key("\uE012");
@@ -737,6 +748,11 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   await key("\uE00C");
   await reload();
   assert.equal(await js("Boolean(speedPractice)"), false);
+  await js("selection = { start: 1, end: 1 }; updateBarSelection(); ui.speed.click()");
+  assert.equal(await js("speedPractice.percent"), 50);
+  await key("\uE00C");
+  await js("selection = { start: 1, end: 1, startAt: 0.25, endAt: 0.75 }; updateBarSelection(); ui.speed.click()");
+  assert.equal(await js('ui["speed-bpm"].value'), "450 / 600 BPM");
 }
 
 async function checkPianoVisualizer({ js, read, click, key, viewport, waitFor }) {
@@ -807,6 +823,49 @@ async function checkPianoVisualizer({ js, read, click, key, viewport, waitFor })
   assert.equal(await js('document.activeElement === ui["open-visualizer"] && visualizer.frame === undefined'), true);
 }
 
+async function checkPlayingStats({ js, read, click, key, reload, viewport, waitFor }) {
+  await js(`loadScore(new File([${JSON.stringify(fixture())}], "practice.musicxml"), { title: "Evening practice" }, "file")`);
+  await click("#connect");
+  await waitFor("inputs.size > 0");
+  await js(`window.playAt = (offset, down) => {
+    const now = Date.now;
+    Date.now = () => new Date(2001, 1, 3, 23, 59, 59).getTime() + offset;
+    try {
+      [...inputs][0].dispatchEvent(new MIDIMessageEvent("midimessage", {
+        data: Uint8Array.of(down ? 0x90 : 0x80, 60, down ? 100 : 0),
+      }));
+    } finally {
+      Date.now = now;
+    }
+  }`);
+  await js("playAt(0, true); playAt(2000, false); playAt(3000, true); playAt(4000, false); playAt(14000, true); playAt(15000, false)");
+  await click("#zen");
+  await js("playAt(18000, true); playAt(20000, false)");
+  await key("\uE00C");
+  await js('loadScore(starterScore("Schumann_Traeumerei_Op_15_No_7"), starterScores["Schumann_Traeumerei_Op_15_No_7"], "Schumann_Traeumerei_Op_15_No_7")');
+  await js("playAt(22000, true); playAt(23000, false)");
+
+  const chooseDay = (day) => js(`ui["playing-day"].value = ${JSON.stringify(day)}; ui["playing-day"].dispatchEvent(new Event("change"))`);
+  const readRows = () => read('[...ui["playing-rows"].rows].map(row => [...row.cells].map(cell => cell.textContent))');
+  await viewport(360, 740);
+  await click("#open-stats");
+  assert.equal(await js('ui["playing-stats"].open && ui["playing-table"].getBoundingClientRect().right <= innerWidth'), true);
+  await chooseDay("2001-02-03");
+  assert.deepEqual(await readRows(), [["Evening practice", "Score reader", "1 s"]]);
+  await chooseDay("2001-02-04");
+  const secondDay = [["Evening practice", "Score reader", "4 s"], ["Evening practice", "Zen", "2 s"],
+    ["Träumerei", "Score reader", "1 s"]];
+  assert.deepEqual(await readRows(), secondDay);
+  await js('ui["playing-mode"].value = "zen"; ui["playing-mode"].dispatchEvent(new Event("change"))');
+  assert.deepEqual(await readRows(), [secondDay[1]]);
+  await key("\uE00C");
+  assert.equal(await js('!ui["playing-stats"].open && document.activeElement === ui["open-stats"]'), true);
+  await reload();
+  await click("#open-stats");
+  await chooseDay("2001-02-04");
+  assert.deepEqual(await readRows(), secondDay);
+}
+
 try {
   await writeFile(join(profile, "user.js"), [
     'user_pref("midi.testing", true);',
@@ -829,6 +888,7 @@ try {
     ["Score history, colors, modal, and session isolation", checkScoreHistory],
     ["MIDI playback, repeats, sustain, Zen, and +1", checkMidiAndPractice],
     ["Speed practice tempo, clean-run streak, failure cue, and MIDI lifecycle", checkSpeedPractice],
+    ["Playing stats MIDI activity, daily attribution, filters, and persistence", checkPlayingStats],
   ]) {
     const page = await openPage(send, "https://127.0.0.1:" + port);
     try {

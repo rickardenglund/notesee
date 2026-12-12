@@ -15,6 +15,7 @@ const ui = Object.fromEntries([
   "round-steadiness", "round-steadiness-value", "round-tempo", "round-tempo-value",
   "round-card", "round-history", "round-details", "round-timing", "round-timing-summary", "round-timing-relative", "round-timing-score", "history-length", "history-overall", "history-accuracy", "history-steadiness", "history-tempo",
   "selection-handles", "passage-marks", "open-passages", "passage-dialog", "passages", "save-passage", "delete-passage", "passage-form", "passage-name", "passage-feedback",
+  "open-stats", "playing-stats", "playing-day", "playing-mode", "playing-total", "playing-table", "playing-rows",
   "open-visualizer", "piano-visualizer", "visualizer-canvas", "visualizer-connect", "visualizer-status",
   "visualizer-prompt", "visualizer-notes", "visualizer-sustain", "visualizer-sostenuto",
 ].map((id) => [id, byId(id)]));
@@ -131,6 +132,7 @@ const selectionBars = new Map();
 let loading = false;
 let libraryChoice = "Schumann_Traeumerei_Op_15_No_7";
 let scoreIdentity;
+const playingStats = new PlayingStats();
 let passages = [];
 const sessionScores = new Map();
 const sessionSpeedIssues = new Map();
@@ -156,6 +158,8 @@ let practiceAudio;
 let practiceMidiCue;
 const practiceCueEchoes = new Map();
 let zenBarCount = 1;
+// Set while Zen shows the whole song because nothing was selected; holds the bar to return to.
+let zenWholeSong;
 let zenStrip;
 let finishSlide;
 let normalScroll;
@@ -179,9 +183,9 @@ function updateControls() {
   ui.open.disabled = loading;
   ui.library.disabled = loading;
   updatePassageControls();
-  ui.zen.disabled = !ready || !selection;
-  ui["plus-one"].disabled = ui.zen.disabled;
-  ui.speed.disabled = ui.zen.disabled;
+  ui.zen.disabled = !ready;
+  ui["plus-one"].disabled = !ready || !selection;
+  ui.speed.disabled = ui["plus-one"].disabled;
   ui.previous.disabled = !ready || pageIndex === 0;
   ui.next.disabled = !ready || pageIndex >= pages.length - 1;
   ui.smaller.disabled = !ready || zoom <= 70;
@@ -422,9 +426,9 @@ function updateBarSelection() {
     button.style.setProperty("--trim-right", (trims.get(index)?.end ?? 0) + "px");
   }
   updatePassageControls();
-  ui.zen.disabled = loading || !selection;
-  ui["plus-one"].disabled = ui.zen.disabled;
-  ui.speed.disabled = ui.zen.disabled;
+  ui.zen.disabled = loading || !renderer;
+  ui["plus-one"].disabled = loading || !selection;
+  ui.speed.disabled = ui["plus-one"].disabled;
   const message = selection ? barRange(selection.start, selection.end) + " selected · Drag the edges to trim or extend."
     : "Drag across bars or choose the first and last bar.";
   if (ui["selection-status"].textContent !== message) ui["selection-status"].textContent = message;
@@ -771,6 +775,7 @@ function positionZenStrip(direction) {
 
 function setZenMode(active, practiceFromEnd = false, restoredStart) {
   if (active === zenMode || !selection) return;
+  playingStats.stop();
   const entryButton = speedPractice ? ui.speed : practiceFromEnd || plusOne ? ui["plus-one"] : ui.zen;
   if (active) {
     barDrag = undefined;
@@ -798,6 +803,11 @@ function setZenMode(active, practiceFromEnd = false, restoredStart) {
     plusOne = undefined;
     speedPractice = undefined;
     first = selection.start;
+    if (zenWholeSong) {
+      first = zenWholeSong.first;
+      selection = undefined;
+      zenWholeSong = undefined;
+    }
   }
   pageWidth = undefined;
   zenMode = active;
@@ -874,6 +884,7 @@ function drawCursor() {
 
 async function loadScore(source, metadata, choice) {
   if (loading) return;
+  playingStats.stop();
   if (speedPractice) setZenMode(false);
   barDrag = undefined;
   edgeDrag = undefined;
@@ -910,6 +921,7 @@ async function loadScore(source, metadata, choice) {
     pageWidth = undefined;
     selection = undefined;
     selectionAnchor = undefined;
+    zenWholeSong = undefined;
     practice = undefined;
     expected = [];
     render();
@@ -1059,6 +1071,17 @@ function showRoundStep(round) {
   updateControls();
 }
 
+function rememberSpeedBest(historyKey, percent) {
+  const key = "speed-best:" + historyKey;
+  const stored = Number(getPreference(key));
+  const best = stored >= 10 && stored <= 100 ? stored : undefined;
+  if (Number.isFinite(percent) && percent >= 10 && percent <= 100 && percent > (best ?? 0)) {
+    setPreference(key, percent);
+    return percent;
+  }
+  return best;
+}
+
 function enterSpeedPractice(saved) {
   if (loading || zenMode || !selection) return;
   stopPlayback();
@@ -1070,7 +1093,10 @@ function enterSpeedPractice(saved) {
   const played = saved?.played;
   const resumeRound = Array.isArray(played) && played.length === saved.index &&
     saved.index < steps.length && played.every(Number.isFinite);
-  const percent = Number.isFinite(saved?.percent) && saved.percent >= 10 && saved.percent <= 100 ? saved.percent : 50;
+  const bestPercent = rememberSpeedBest(historyKey, saved?.bestPercent);
+  const startingPercent = bestPercent === undefined ? 50 : Math.max(10, bestPercent * 0.75);
+  const percent = Number.isFinite(saved?.percent) && saved.percent >= 10 && saved.percent <= 100
+    ? saved.percent : startingPercent;
   const previousTempos = Array.isArray(saved?.previousTempos) && saved.previousTempos.every((tempo, index, history) =>
     Number.isFinite(tempo) && tempo >= 10 && tempo < (history[index + 1] ?? percent))
     ? saved.previousTempos : [];
@@ -1080,8 +1106,7 @@ function enterSpeedPractice(saved) {
     target: tempos[0].bpm,
     percent,
     previousTempos,
-    bestPercent: Number.isFinite(saved?.bestPercent) && saved.bestPercent >= 10 && saved.bestPercent <= 100
-      ? saved.bestPercent : undefined,
+    bestPercent,
     retryIncrease: Number.isFinite(saved?.retryIncrease) && saved.retryIncrease > 0
       ? saved.retryIncrease : undefined,
     // Older sessions counted correct notes alone toward advancement.
@@ -1389,7 +1414,7 @@ function advanceSpeedRound(time) {
       saveSpeedIssues(round);
       failSpeedRound(round, "timing-off");
     } else {
-      round.bestPercent = Math.max(round.bestPercent ?? 0, round.percent);
+      round.bestPercent = rememberSpeedBest(round.historyKey, Math.max(round.bestPercent ?? 0, round.percent));
       round.failures = 0;
       round.streak = Math.min(3, round.streak + 1);
       if (round.streak === 3 && round.percent < 100) {
@@ -2084,6 +2109,49 @@ function noteName(pitch) {
   return names[pitch % 12] + (Math.floor(pitch / 12) - 1);
 }
 
+function openPlayingStats() {
+  playingStats.stop();
+  pressed.clear();
+  const daySelect = ui["playing-day"];
+  const selectedDay = daySelect.value;
+  const days = [...new Set(playingStats.entries().map(({ day }) => day))].sort().reverse();
+  const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+  daySelect.replaceChildren(new Option("All days", ""),
+    ...days.map((day) => new Option(dateFormat.format(new Date(day + "T00:00:00")), day)));
+  daySelect.value = days.includes(selectedDay) ? selectedDay : "";
+  renderPlayingStats();
+  ui["playing-stats"].showModal();
+}
+
+function renderPlayingStats() {
+  const day = ui["playing-day"].value;
+  const mode = ui["playing-mode"].value;
+  const groups = new Map();
+  let total = 0;
+  for (const entry of playingStats.entries()) {
+    if ((day && entry.day !== day) || (mode && entry.mode !== mode)) continue;
+    const key = JSON.stringify([entry.song, entry.mode]);
+    const ms = (groups.get(key)?.ms ?? 0) + entry.ms;
+    groups.set(key, { title: entry.title, mode: entry.mode, ms });
+    total += entry.ms;
+  }
+  const rows = [...groups.values()].sort((a, b) => b.ms - a.ms || a.title.localeCompare(b.title));
+  const body = ui["playing-rows"];
+  body.replaceChildren();
+  for (const entry of rows) {
+    const row = body.insertRow();
+    const title = document.createElement("th");
+    title.scope = "row";
+    title.textContent = entry.title;
+    row.append(title);
+    row.insertCell().textContent = playingModes[entry.mode];
+    row.insertCell().textContent = playingDuration(entry.ms);
+  }
+  ui["playing-table"].hidden = !rows.length;
+  ui["playing-total"].textContent = rows.length ? "Total active time · " + playingDuration(total) :
+    day || mode ? "No playing time for these filters." : "Play on a connected MIDI keyboard to start tracking time.";
+}
+
 function midiPitch(note) {
   // OSMD starts at C0, which is MIDI note 12.
   return note.Pitch.getHalfTone() + 12;
@@ -2219,7 +2287,15 @@ function handleMidi(event) {
   const cueKey = practiceCueKey(status, pitch, velocity);
   const echoExpiry = practiceCueEchoes.get(cueKey);
   if (practiceCueEchoes.delete(cueKey) && echoExpiry >= performance.now()) return;
-  if (ui["piano-visualizer"].open) {
+  const visualizing = ui["piano-visualizer"].open;
+  if (ui["playing-stats"].open) return;
+  if (visualizing || (!loading && !playback && scoreIdentity)) {
+    const mode = visualizing ? "visualizer" : speedPractice ? "speed" : plusOne ? "plusOne" : zenMode ? "zen" : "reader";
+    const context = visualizing ? { song: "", title: "Free play", mode }
+      : { song: scoreIdentity, title: ui.title.textContent, mode };
+    playingStats.note(event.currentTarget, (status & 0x0f) * 128 + pitch, noteOn, context);
+  }
+  if (visualizing) {
     visualizer.note(event.currentTarget, status & 0x0f, pitch, noteOn ? velocity : 0);
     return;
   }
@@ -2280,9 +2356,11 @@ function refreshInputs() {
     input.removeEventListener("midimessage", handleMidi);
     inputs.delete(input);
     pressed.delete(input);
+    playingStats.disconnect(input);
     visualizer.disconnect(input);
     speedPractice?.held.delete(input);
   }
+  if (!activeInputs.size) playingStats.stop();
   if (!plusOne && !speedPractice && !inputs.size && activeInputs.size && !loading) startPractice();
   for (const input of activeInputs) {
     if (inputs.has(input)) continue;
@@ -2310,6 +2388,7 @@ async function toggleMidi() {
   if (connecting) return;
   midiMessage = "";
   if (access) {
+    playingStats.stop();
     rememberMidiConnection(false);
     if (speedPractice) speedPractice.reconnect = false;
     stopSpeedMetronome();
@@ -2795,6 +2874,7 @@ async function togglePlayback() {
   }
   const output = access?.outputs.get(ui["midi-output"].value);
   if (!output || !renderer || loading || zenMode) return;
+  playingStats.stop();
   const range = selection;
   const status = ui["midi-playback-status"];
   status.textContent = "";
@@ -3023,11 +3103,15 @@ ui.sustain.addEventListener("change", () => {
   }
 });
 window.addEventListener("pagehide", () => {
+  playingStats.stop();
   if (speedPractice) saveActivePractice();
   stopSpeedMetronome();
   stopSpeedWait();
   releasePracticeMidiCue();
   stopPlayback();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) playingStats.flush();
 });
 window.addEventListener("pageshow", () => {
   startSpeedMetronome();
@@ -3051,7 +3135,13 @@ const savedZoom = Number(getPreference("zoom"));
 if (Number.isInteger(savedZoom) && savedZoom >= 70 && savedZoom <= 220) zoom = savedZoom;
 ui.sustain.checked = getPreference("sustain") !== "false";
 ui.theme.addEventListener("change", () => setTheme(ui.theme.value));
-ui.zen.addEventListener("click", () => setZenMode(true));
+ui.zen.addEventListener("click", () => {
+  if (!selection && renderer) {
+    zenWholeSong = { first };
+    selection = { start: 0, end: measures.length - 1 };
+  }
+  setZenMode(true);
+});
 ui["plus-one"].addEventListener("click", () => {
   preparePracticeAudio();
   setZenMode(true, true);
@@ -3061,7 +3151,12 @@ function connectPracticeMidi() {
   toggleMidi();
 }
 ui["plus-one-connect"].addEventListener("click", connectPracticeMidi);
+ui["open-stats"].addEventListener("click", openPlayingStats);
+ui["playing-day"].addEventListener("change", renderPlayingStats);
+ui["playing-mode"].append(...Object.entries(playingModes).map(([mode, label]) => new Option(label, mode)));
+ui["playing-mode"].addEventListener("change", renderPlayingStats);
 ui["open-visualizer"].addEventListener("click", () => {
+  playingStats.stop();
   stopPlayback();
   ui["piano-visualizer"].showModal();
   visualizer.start();
@@ -3073,6 +3168,7 @@ byId("visualizer-effect").addEventListener("change", (event) => {
 });
 ui["visualizer-connect"].addEventListener("click", toggleMidi);
 ui["piano-visualizer"].addEventListener("close", () => {
+  if (playingStats.context?.mode === "visualizer") playingStats.stop();
   visualizer.stop();
   ui["open-visualizer"].focus({ preventScroll: true });
 });
@@ -3134,7 +3230,7 @@ ui["round-card"].addEventListener("keydown", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
+  if (ui["playing-stats"].open || ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target.closest(".rehearsal-mark") && event.key === " ") return;
   const editing = event.target.closest("input, select, [contenteditable]");
