@@ -4,6 +4,7 @@ const playingModes = {
   zen: "Zen",
   plusOne: "+1 practice",
   speed: "Speed practice",
+  scales: "Major scales",
   visualizer: "Piano Visualizer",
 };
 const playingRestLimit = 3000;

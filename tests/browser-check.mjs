@@ -869,6 +869,60 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js('ui["speed-bpm"].value'), "450 / 600 BPM");
 }
 
+async function checkScales({ js, click, read, key, waitFor, viewport, reload }) {
+  await viewport(1100, 760);
+  await click("#open-scales");
+  assert(await js('!ui.frame.clientWidth && !document.querySelector("#scales input, dialog[open]")'));
+  assert.deepEqual(await read('scales.buttons.map(button => button.textContent)'),
+    ["C", "G", "D", "A", "E", "B", "F♯", "D♭", "A♭", "E♭", "B♭", "F"]);
+  await click("#scale-connect");
+  await waitFor("inputs.size > 0");
+  await js(`window.scaleMidi = [];
+    MIDIOutput.prototype.send = data => scaleMidi.push([...data]);
+    window.playScale = (root, interval, separation = 12, length = 29) => {
+      const up = [0,2,4,5,7,9,11,12,14,16,17,19,21,23,24];
+      const steps = up.concat(up.slice(0,-1).reverse());
+      steps.slice(0,length).forEach((step, i) => {
+        for (const right of [true, false]) {
+          const pitch = root + step + (right ? separation : 0);
+          const event = new MIDIMessageEvent("midimessage", {
+            data: Uint8Array.of(144, pitch, right ? 80 + i % 2 * 20 : 60)
+          });
+          Object.defineProperty(event, "timeStamp", { value: i * interval + (right ? i % 2 * 25 : 10) });
+          [...inputs][0].dispatchEvent(event);
+        }
+      });
+    };
+    playScale(48, 750, 12, 28);`);
+  assert.equal(await js('byId("scale-progress").textContent'), "0 / 12");
+  await js("playScale(31, 500, 24); playScale(51, 750)");
+  assert.equal(await js('byId("scale-progress").textContent'), "2 / 12");
+  assert.deepEqual(await read('scales.buttons.filter(b => b.classList.contains("played")).map(b => b.textContent)'), ["G", "E♭"]);
+  await click("#scale-keys button:nth-child(2)");
+  const results = () => read('Array.from(byId("scale-result").tBodies[0].rows, r => Array.from(r.cells, c => c.textContent))');
+  assert.deepEqual(await results(), [["BPM", "120", "120"], ["Timing SD (ms)", "0.0", "25.0"],
+    ["Avg. velocity", "60", "90"], ["Velocity SD", "0.0", "10.0"]]);
+  await click("#scale-keys button:first-child");
+  assert(await js('byId("scale-result").hidden'));
+  await js("playScale(48, 600); playScale(48, 400)");
+  assert.equal(await js('byId("scale-count").textContent'), "2 runs · Latest");
+  assert.deepEqual((await results())[0], ["BPM", "150", "150"]);
+  await js("for (let i = 0; i < 12; i++) playScale(36 + i, 750)");
+  assert(await js('!scaleMidi.length && byId("scale-progress").textContent === "12 / 12"'));
+  await viewport(375, 700);
+  assert(await js('byId("scales").scrollWidth <= byId("scales").clientWidth'));
+  await key("\uE00C");
+  await key("\uE00C");
+  await waitFor('byId("scales").hidden && ui.frame.clientWidth');
+  await js("toggleMidi()");
+  await reload();
+  await click("#open-scales");
+  assert.equal(await js('byId("scale-progress").textContent'), "12 / 12");
+  await click("#scale-options");
+  await click("#scale-reset");
+  assert.equal(await js('byId("scale-progress").textContent'), "0 / 12");
+}
+
 async function checkPianoVisualizer({ js, read, click, key, viewport, waitFor }) {
   await viewport(1100, 760);
   await click("#open-visualizer");
@@ -1096,6 +1150,7 @@ try {
   const send = webdriver();
   await send("session.new", { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
   const checks = checkUserScores ? [["Scores from local-scores/", checkUserLocalScores]] : [
+    ["Circle of fifths, free tempo and two-hand MIDI evenness", checkScales],
     ["Reader controls, browser loops and forward +1 progress", checkReader],
     ["Saved practice passages, rehearsal marks, and arrangement isolation", checkSavedPassages],
     ["Piano Visualizer live MIDI, note trails, pedals, and independent layout", checkPianoVisualizer],

@@ -2367,6 +2367,12 @@ function updateMidiPanel() {
 function updateMidiStatus() {
   ui.connect.disabled = loading || !renderer || connecting;
   ui.connect.textContent = connecting ? "Connecting…" : access ? "Disconnect MIDI" : "Connect MIDI";
+  if (!byId("scales").hidden) {
+    byId("scale-connect").hidden = Boolean(inputs.size);
+    byId("scale-connect").disabled = connecting;
+    byId("scale-connect").textContent = ui.connect.textContent;
+    byId("scale-midi").textContent = midiMessage || (access && !inputs.size ? "No MIDI keyboard found" : "");
+  }
   if (ui["piano-visualizer"].open) {
     ui["visualizer-connect"].disabled = connecting;
     ui["visualizer-connect"].textContent = ui.connect.textContent;
@@ -2508,6 +2514,12 @@ function handleMidi(event) {
   const cueKey = practiceCueKey(status, pitch, velocity);
   const echoExpiry = practiceCueEchoes.get(cueKey);
   if (practiceCueEchoes.delete(cueKey) && echoExpiry >= performance.now()) return;
+  if (!byId("scales").hidden) {
+    playingStats.note(event.currentTarget, (status & 0x0f) * 128 + pitch, noteOn,
+      { song: "scales", title: "Circle of fifths", mode: "scales" });
+    if (noteOn) scales.note(pitch, velocity, event.timeStamp);
+    return;
+  }
   const visualizing = ui["piano-visualizer"].open;
   if (ui["playing-stats"].open || ui["library-dialog"].open) return;
   if (visualizing || (!loading && !playback && scoreIdentity)) {
@@ -2582,6 +2594,7 @@ function refreshInputs() {
     pressed.delete(input);
     playingStats.disconnect(input);
     visualizer.disconnect(input);
+    scales.resetRun();
     speedPractice?.held.delete(input);
   }
   if (!activeInputs.size) playingStats.stop();
@@ -2615,6 +2628,7 @@ async function toggleMidi() {
   if (access) {
     playingStats.stop();
     rememberMidiConnection(false);
+    scales.resetRun();
     if (speedPractice) speedPractice.reconnect = false;
     stopSpeedMetronome();
     stopSpeedWait();
@@ -3472,6 +3486,31 @@ ui["open-stats"].addEventListener("click", openPlayingStats);
 ui["playing-day"].addEventListener("change", renderPlayingStats);
 ui["playing-mode"].append(...Object.entries(playingModes).map(([mode, label]) => new Option(label, mode)));
 ui["playing-mode"].addEventListener("change", renderPlayingStats);
+const scales = new ScaleTrainer();
+byId("open-scales").addEventListener("click", () => {
+  playingStats.stop();
+  pressed.clear();
+  stopPlayback();
+  scales.scrollY = window.scrollY;
+  byId("scales").hidden = false;
+  document.body.classList.add("scale-mode");
+  byId("scale-options").focus({ preventScroll: true });
+  updateMidiStatus();
+});
+byId("scale-connect").addEventListener("click", toggleMidi);
+byId("leave-scales").addEventListener("click", () => {
+  playingStats.stop();
+  scales.resetRun();
+  scales.showCenter();
+  byId("scales").hidden = true;
+  document.body.classList.remove("scale-mode");
+  window.scrollTo({ top: scales.scrollY });
+  byId("open-scales").focus({ preventScroll: true });
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) scales.resetRun();
+});
+
 ui["open-visualizer"].addEventListener("click", () => {
   playingStats.stop();
   stopPlayback();
@@ -3551,6 +3590,13 @@ ui["round-card"].addEventListener("keydown", (event) => {
 ui["open-shortcuts"].addEventListener("click", () => ui.shortcuts.showModal());
 
 document.addEventListener("keydown", (event) => {
+  if (!byId("scales").hidden) {
+    if (event.key === "Escape") {
+      if (byId("scale-options").hidden) scales.showCenter();
+      else byId("leave-scales").click();
+    }
+    return;
+  }
   if (ui.shortcuts.open || ui["library-dialog"].open || ui["playing-stats"].open || ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
   if (document.querySelector(":popover-open")) return;
   if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -3616,7 +3662,7 @@ document.addEventListener("keydown", (event) => {
 let frameWidth = 0;
 let frameHeight = 0;
 new ResizeObserver(() => {
-  if (!renderer || loading) return;
+  if (!renderer || loading || !byId("scales").hidden) return;
   if (frameWidth === ui.frame.clientWidth && (!zenMode || frameHeight === ui.frame.clientHeight)) return;
   frameWidth = ui.frame.clientWidth;
   frameHeight = ui.frame.clientHeight;

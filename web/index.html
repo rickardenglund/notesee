@@ -6,12 +6,13 @@
   <meta name="description" content="Read piano scores by page, focus on a passage in Zen mode, and practice with a MIDI keyboard.">
   <meta name="theme-color" content="#221d28">
   <title>Notesee | Piano score reader</title>
-  <link rel="stylesheet" href="./style.css?v=polish">
+  <link rel="stylesheet" href="./style.css?v=fifths">
   <link rel="stylesheet" href="./piano-visualizer.css?v=native-orbits">
   <script defer src="./vendor/opensheetmusicdisplay.min.js"></script>
   <script defer src="./scores/scores.js?v=local-library"></script>
   <script defer src="./piano-visualizer.js?v=dithered-orbits"></script>
-  <script defer src="./playing-stats.js?v=polish"></script>
+  <script defer src="./playing-stats.js?v=fifths"></script>
+  <script defer src="./scales.js?v=fifths"></script>
   <script defer src="./app.js?v=local-library"></script>
 </head>
 <body>
@@ -26,6 +27,7 @@
         <div class="credits"><span id="composer">Robert Schumann</span><span id="subtitle"></span></div>
       </div>
       <div class="header-actions">
+        <button id="open-scales" class="outline" type="button" aria-controls="scales">Scales</button>
         <button id="open-stats" class="outline" type="button" aria-haspopup="dialog" aria-controls="playing-stats">Stats</button>
         <button id="open-passages" class="outline" type="button" aria-haspopup="dialog" aria-controls="passage-dialog" disabled>Passages</button>
         <button id="open-visualizer" class="outline" type="button" aria-haspopup="dialog" aria-controls="piano-visualizer">Piano Visualizer</button>
@@ -87,6 +89,36 @@
       </div>
     </dialog>
 
+    <section id="scales" aria-label="Major scales" hidden>
+      <div id="scale-circle">
+        <div id="scale-keys" role="group" aria-label="Circle of fifths"></div>
+        <div class="scale-center">
+          <button id="scale-options" title="Scale options" aria-label="Scale options" aria-controls="scale-panel">
+            <span id="scale-progress"></span>
+            <span aria-hidden="true">•••</span>
+          </button>
+          <button class="secondary" id="scale-connect">Connect MIDI</button>
+          <span id="scale-midi" role="status"></span>
+          <div id="scale-stats" hidden>
+            <strong id="scale-name"></strong>
+            <p id="scale-count"></p>
+            <table id="scale-result" aria-label="Last complete scale">
+              <thead><tr><th></th><th>Left</th><th>Right</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <button type="button" class="secondary" id="scale-back">Back</button>
+          </div>
+          <div id="scale-panel" hidden>
+            <button class="secondary" id="scale-reset">Clear progress</button>
+            <div class="scale-actions">
+              <button class="secondary" id="leave-scales">Exit</button>
+              <button class="secondary" id="scale-done">Done</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <dialog id="playing-stats" class="round-dialog" aria-labelledby="playing-stats-title">
       <header class="round-details-header">
         <h2 id="playing-stats-title">Playing stats</h2>
@@ -138,6 +170,7 @@
           <button type="button" class="secondary" id="open-shortcuts" aria-controls="shortcuts" aria-haspopup="dialog" aria-keyshortcuts="?" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
           <div id="mode-help" popover>
             <h2>Practice guide</h2>
+            <p><strong>Scales</strong> lets you play any major scale on MIDI. Play two octaves up and down with both hands. Click a key for stats. Lower timing and velocity variation means more even playing.</p>
             <p><strong>Zen</strong> enlarges the selection or the whole piece. Use the arrow keys to move and 1–9 to set the number of bars.</p>
             <p><strong>Follow</strong> the score by connecting a MIDI keyboard. The cursor advances as you play.</p>
             <p>Select bars for more options.</p>
