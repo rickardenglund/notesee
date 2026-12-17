@@ -16,6 +16,24 @@ def is_score(path):
     return path.suffix.lower() in SCORE_EXTENSIONS and not path.is_symlink() and path.is_file()
 
 
+def score_catalog(directory):
+    manifest = directory / "catalog.json"
+    try:
+        metadata = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
+    except (OSError, ValueError):
+        metadata = {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    files = sorted((file.name for file in directory.iterdir() if is_score(file)), key=str.casefold)
+    entries = []
+    for filename in files:
+        score = metadata.get(filename)
+        if not isinstance(score, dict):
+            score = {}
+        entries.append({**score, "filename": filename})
+    return entries
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=Path(__file__).with_name("web"), **kwargs)
@@ -27,8 +45,7 @@ class Handler(SimpleHTTPRequestHandler):
 
         name = unquote(path[len(LOCAL_ROUTE):])
         if not name:
-            names = sorted((file.name for file in local_scores.iterdir() if is_score(file)), key=str.casefold)
-            data = json.dumps(names).encode()
+            data = json.dumps(score_catalog(local_scores)).encode()
             return self.send_local_score(io.BytesIO(data), len(data), "application/json")
 
         file = local_scores / name

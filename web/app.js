@@ -27,21 +27,29 @@ function starterScore(key) {
   return new File([bytes], key + ".mxl");
 }
 
-const localScorePrefix = "local:";
 const localScoreDirectory = "./local-scores/";
 const canLoadLocalScores = ["localhost", "127.0.0.1"].includes(location.hostname);
+const defaultScore = "Schumann_Traeumerei_Op_15_No_7";
 let localScores = new Map();
+let localCatalog;
 
 async function refreshLocalScores() {
   if (!canLoadLocalScores) return;
   try {
     const response = await fetch(localScoreDirectory);
     if (!response.ok) return;
-    const names = await response.json();
-    if (names.length === localScores.size && names.every(name => localScores.has(localScorePrefix + name))) return;
-    localScores = new Map(names.map(name => [
-      localScorePrefix + name, { title: name.replace(/\.[^.]+$/, "") },
-    ]));
+    const catalog = await response.text();
+    if (catalog === localCatalog) return;
+    const scores = new Map();
+    for (const { id, filename, ...metadata } of JSON.parse(catalog)) {
+      // Scores moved out of the bundled library retain their original storage keys.
+      const key = typeof id === "string" && /^[\w.-]+$/.test(id) &&
+        id !== "file" && !Object.hasOwn(starterScores, id) && !scores.has(id)
+        ? id : "local:" + filename;
+      scores.set(key, { ...metadata, filename });
+    }
+    localScores = scores;
+    localCatalog = catalog;
     return true;
   } catch {
     // The local catalog is optional on static servers.
@@ -52,9 +60,8 @@ function openLibraryScore(choice) {
   if (Object.hasOwn(starterScores, choice)) {
     return loadScore(starterScore(choice), starterScores[choice], choice);
   }
-  if (canLoadLocalScores && typeof choice === "string" && choice.startsWith(localScorePrefix)) {
-    return loadScore(null, { filename: choice.slice(localScorePrefix.length) }, choice);
-  }
+  const score = localScores.get(choice);
+  if (score) return loadScore(null, score, choice);
 }
 
 function getPreference(key) {
@@ -95,9 +102,10 @@ function renderLibrary() {
   const matches = [];
   for (const [key, score] of entries) {
     const credit = [score.catalogCredit || score.composer, score.subtitle].filter(Boolean).join(" · ");
-    const text = searchText([score.title, credit, score.catalogTitle, key].join(" "));
+    const title = score.title || score.filename?.replace(/\.[^.]+$/, "");
+    const text = searchText([title, credit, score.catalogTitle, key].join(" "));
     if (!words.every(word => text.includes(word))) continue;
-    matches.push({ key, score, credit, opens: scoreOpenCount(key) });
+    matches.push({ key, score, title, credit, opens: scoreOpenCount(key) });
   }
   const frequent = query ? [] : matches.filter(item =>
     item.opens && item.key !== libraryChoice && !localScores.has(item.key))
@@ -108,13 +116,13 @@ function renderLibrary() {
     const heading = document.createElement("h3");
     heading.textContent = label;
     results.append(heading);
-    for (const { key, score, credit } of items) {
+    for (const { key, score, title, credit } of items) {
       const row = document.createElement("button");
       row.type = "button";
       row.dataset.score = key;
       if (key === libraryChoice && renderer) row.setAttribute("aria-current", "true");
-      const title = document.createElement("strong");
-      title.textContent = score.title;
+      const name = document.createElement("strong");
+      name.textContent = title;
       const detail = document.createElement("span");
       detail.textContent = credit;
       const song = key === "file" ? scoreIdentity : key;
@@ -133,7 +141,7 @@ function renderLibrary() {
         progress.setAttribute("aria-label", "Bars practised");
         stats.append(progress, played + " / " + bars + " bars");
       }
-      row.append(title, detail, stats);
+      row.append(name, detail, stats);
       results.append(row);
     }
   }
@@ -143,7 +151,7 @@ function renderLibrary() {
     (query || !renderer || item.key !== libraryChoice)));
   group(query ? "Results" : "Browse A–Z", matches.filter(item =>
     (query || !renderer || item.key !== libraryChoice) && !frequent.includes(item) && !localScores.has(item.key))
-    .sort((a, b) => a.score.title.localeCompare(b.score.title, "en", { sensitivity: "base", numeric: true })));
+    .sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base", numeric: true })));
   if (!matches.length) results.textContent = "No matching scores. Try a different title or composer.";
   ui["library-count"].textContent = matches.length + (matches.length === 1 ? " score" : " scores");
   results.scrollTop = 0;
@@ -173,13 +181,14 @@ async function loadRecentScore() {
       if (renderer) return;
     }
     if (saved) {
+      if (!Object.hasOwn(starterScores, saved.choice)) await refreshLocalScores();
       await openLibraryScore(saved.choice);
       if (renderer) return;
     }
   } catch {
     // An unreadable saved score falls back to the library.
   }
-  return openLibraryScore(libraryChoice);
+  return openLibraryScore(defaultScore);
 }
 
 const rendererOptions = {
@@ -212,7 +221,7 @@ let barDrag;
 let edgeDrag;
 const selectionBars = new Map();
 let loading = false;
-let libraryChoice = "Schumann_Traeumerei_Op_15_No_7";
+let libraryChoice = defaultScore;
 let scoreIdentity;
 const playingStats = new PlayingStats();
 let passages = [];
@@ -1028,7 +1037,7 @@ async function loadScore(source, metadata, choice) {
   try {
     const Renderer = window.opensheetmusicdisplay?.OpenSheetMusicDisplay;
     if (!Renderer) throw new Error("OpenSheetMusicDisplay could not be loaded.");
-    if (choice.startsWith(localScorePrefix)) {
+    if (source === null) {
       const response = await fetch(localScoreDirectory + encodeURIComponent(metadata.filename));
       if (!response.ok) throw new Error("Could not read " + metadata.filename);
       source = new File([await response.blob()], metadata.filename);

@@ -998,7 +998,7 @@ async function checkPlayingStats({ js, read, click, key, reload, viewport, waitF
       document.querySelector('[data-score="Schumann_Traeumerei_Op_15_No_7"] progress').value];
   })()`), ["7 s played", 1, 2, 0]);
   await key("\uE00C");
-  await js('loadScore(starterScore("Schumann_Traeumerei_Op_15_No_7"), starterScores["Schumann_Traeumerei_Op_15_No_7"], "Schumann_Traeumerei_Op_15_No_7")');
+  await js('openLibraryScore(defaultScore)');
   await js("playAt(22000, true); playAt(23000, false)");
 
   const chooseDay = (day) => js(`ui["playing-day"].value = ${JSON.stringify(day)}; ui["playing-day"].dispatchEvent(new Event("change"))`);
@@ -1036,16 +1036,38 @@ async function checkLocalScores({ js, click, reload, waitFor }) {
   assert.equal(await js("measures.length"), 2);
   await reload();
   assert.equal(await js("libraryChoice"), "local:" + filename);
+
+  const legacyId = "legacy-score";
+  await writeFile(join(profile, "scores", "catalog.json"), JSON.stringify({
+    [filename]: { id: legacyId, title: "Moved score", bars: 2 },
+  }));
+  await js(`localStorage.setItem("notesee-score", JSON.stringify({ choice: "${legacyId}" }));
+    localStorage.setItem("notesee-passages:${legacyId}", JSON.stringify([
+      { name: "Saved before move", letter: "A", range: { start: 0, end: 0 } },
+    ]));
+    localStorage.setItem("notesee-bars-played:${legacyId}", "[1]");
+    localStorage.setItem("notesee-playing-time:legacy", JSON.stringify([
+      { day: "2001-02-04", song: "${legacyId}", title: "Moved score", mode: "reader", ms: 5000 },
+    ]));`);
+  await reload();
+  assert.equal(await js("scoreIdentity"), legacyId);
+  assert.equal(await js("passages[0].name"), "Saved before move");
+  await click("#library");
+  assert.equal(await js(`(() => {
+    const row = document.querySelector('[data-score="${legacyId}"]');
+    return row.querySelector("b").textContent === "5 s played" && row.querySelector("progress").value === 1;
+  })()`), true);
+
   await rm(file);
   await reload();
-  assert.equal(await js("libraryChoice"), "Schumann_Traeumerei_Op_15_No_7");
+  assert.equal(await js("libraryChoice === defaultScore"), true);
 }
 
 async function checkUserLocalScores({ js, click, waitFor }) {
-  const filenames = JSON.parse(await js('fetch("./local-scores/").then(response => response.text())'));
-  assert(filenames.length, "Add at least one score to local-scores/ before running this check");
-  for (const filename of filenames) {
-    const choice = JSON.stringify("local:" + filename);
+  const scores = JSON.parse(await js('fetch("./local-scores/").then(response => response.text())'));
+  assert(scores.length, "Add at least one score to local-scores/ before running this check");
+  for (const { id, filename } of scores) {
+    const choice = JSON.stringify(id || "local:" + filename);
     await click("#library");
     await waitFor(`localScores.has(${choice})`);
     await js(`[...ui["library-results"].querySelectorAll("button")]
@@ -1081,7 +1103,7 @@ try {
     ["MIDI playback, repeats, sustain, Zen, and +1", checkMidiAndPractice],
     ["Speed practice tempo, clean-run streak, failure cue, and MIDI lifecycle", checkSpeedPractice],
     ["Playing stats MIDI activity, daily attribution, filters, and persistence", checkPlayingStats],
-    ["Local score discovery, opening, and restoration", checkLocalScores],
+    ["Local score discovery, opening, and saved history", checkLocalScores],
   ];
   for (const [name, check] of checks) {
     const page = await openPage(send, "https://127.0.0.1:" + port);
