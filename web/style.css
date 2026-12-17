@@ -543,6 +543,11 @@ kbd { border: 1px solid var(--border); border-radius: 4px; padding-inline: 5px; 
 .playing-table th, .playing-table td { border-top: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
 .playing-table th:first-child { overflow-wrap: anywhere; }
 .playing-table td:last-child, .playing-table th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+#speed-log-text {
+  display: block; width: 100%; height: min(45vh, 26rem); margin-top: 12px; padding: 10px;
+  color: var(--ink); background: var(--panel); border: 1px solid var(--control-border);
+  border-radius: 8px; font: .83rem/1.5 monospace; resize: vertical;
+}
 #speed-issues-list { display: grid; gap: 8px; margin-bottom: 0; padding-left: 1.25rem; }
 #speed-issues-list button { margin-left: 12px; }
 #speed-issues-list strong { display: block; }

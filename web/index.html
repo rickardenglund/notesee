@@ -6,14 +6,14 @@
   <meta name="description" content="Read piano scores by page, focus on a passage in Zen mode, and practice with a MIDI keyboard.">
   <meta name="theme-color" content="#221d28">
   <title>Notesee | Piano score reader</title>
-  <link rel="stylesheet" href="./style.css?v=fifths">
+  <link rel="stylesheet" href="./style.css?v=run-log">
   <link rel="stylesheet" href="./piano-visualizer.css?v=native-orbits">
   <script defer src="./vendor/opensheetmusicdisplay.min.js"></script>
   <script defer src="./scores/scores.js?v=local-library"></script>
   <script defer src="./piano-visualizer.js?v=dithered-orbits"></script>
   <script defer src="./playing-stats.js?v=fifths"></script>
   <script defer src="./scales.js?v=scale-midi"></script>
-  <script defer src="./app.js?v=scale-midi"></script>
+  <script defer src="./app.js?v=run-log"></script>
 </head>
 <body>
   <header class="masthead">
@@ -266,6 +266,7 @@
           <div class="speed-panel-heading">
             <h2 id="speed-title">Speed practice</h2>
             <button type="button" class="secondary" id="speed-issues-button" aria-haspopup="dialog" aria-controls="speed-issues" disabled>Trouble spots (0)</button>
+            <button type="button" class="secondary" id="speed-log-button" aria-haspopup="dialog" aria-controls="speed-log">Run log</button>
           </div>
           <p id="speed-status" role="status"></p>
         </div>
@@ -289,6 +290,23 @@
       <section class="history-metric"><h3>Note accuracy</h3><div id="history-accuracy" class="history-plot" aria-label="Note accuracy by round, from 0 to 100" tabindex="0"></div></section>
       <section class="history-metric"><h3>Tempo steadiness</h3><div id="history-steadiness" class="history-plot" aria-label="Tempo steadiness by round, from 0 to 100" tabindex="0"></div></section>
       <section class="history-metric"><h3>Tempo match</h3><div id="history-tempo" class="history-plot" aria-label="Tempo match by round, from 0 to 100" tabindex="0"></div></section>
+    </dialog>
+
+    <dialog id="speed-log" class="round-dialog" aria-labelledby="speed-log-title">
+      <header class="round-details-header">
+        <h2 id="speed-log-title">Speed practice log</h2>
+        <form method="dialog"><button class="secondary" autofocus>Close</button></form>
+      </header>
+      <p class="muted">Copy the log to share it. Events stay in this tab until you leave Speed practice or reload.</p>
+      <div class="speed-panel-heading">
+        <select id="speed-log-view" aria-label="Events to show">
+          <option value="failure">Last failure</option>
+          <option value="recent">Recent events</option>
+        </select>
+        <button type="button" id="speed-log-copy">Copy log</button>
+        <span id="speed-log-feedback" role="status"></span>
+      </div>
+      <textarea id="speed-log-text" aria-label="Speed practice events" readonly spellcheck="false"></textarea>
     </dialog>
 
     <dialog id="speed-issues" class="round-dialog" aria-labelledby="speed-issues-title">

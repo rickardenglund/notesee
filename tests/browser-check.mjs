@@ -641,6 +641,15 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js("speedPractice.waiting && !speedPractice.metronome && speedPractice.index === 0"), true);
   assert.equal(await js('ui["speed-failures-value"].textContent'), "1/3");
   await waitForRestart();
+  await click("#speed-log-button");
+  const failureLog = await js('byId("speed-log-text").value');
+  assert.match(failureLog, /Last failure.*ch 1 on C4 .*expected A4.*FAILED · Wrong note C4/s);
+  await js(`void Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => window.copiedLog = text}})`);
+  await click("#speed-log-copy");
+  assert.equal(await js("window.copiedLog"), failureLog);
+  await js('byId("speed-log-view").value = "recent"; byId("speed-log-view").dispatchEvent(new Event("change"))');
+  assert.match(await js('byId("speed-log-text").value'), /Recent events.*waiting/s);
+  await key("\uE00C");
   await js('ui["speed-output"].value = ""; ui["speed-output"].dispatchEvent(new Event("change"))');
   await waitFor("speedTones.filter(tone => tone.frequency === 1400).length >= 2");
   assert.deepEqual(await read("expected"), [69]);
@@ -692,6 +701,7 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   assert.equal(await js("speedPractice.percent"), 50);
   // Correct notes played off the click break the streak. A small timing deviation still counts.
   await js("speedNotesAtOffset(0.35, 69, 71)");
+  assert.match(await js("speedPractice.lastFailure.at(-1)"), /FAILED · Timing .*step 1 .* ms/);
   assert.deepEqual(await read('[...ui.score.querySelectorAll(".speed-issue-note")].map(note => getComputedStyle(note).strokeWidth)'),
     ["3px", "3px"]);
   await click("#speed-issues-button");
@@ -828,6 +838,19 @@ async function checkSpeedPractice({ js, read, key, click, waitFor, reload, viewp
   const cueKey = await read("speedPractice.key");
   assert.deepEqual(await read("speedMidi.filter(event => event.data[0] === 0x91).map(event => event.data[1])"),
     [0, cueKey.minor ? 3 : 4, 7, 12].map((step) => 72 + cueKey.tonic + step));
+  // The tempo cue can return through more than one MIDI input after the next run is armed.
+  await js(`for (const {data, time} of speedMidi.filter(e => e.data[0] === 0x91)) {
+    for (const delay of [20, 160]) {
+      const event = new MIDIMessageEvent("midimessage", { data: Uint8Array.from(data) });
+      Object.defineProperty(event, "timeStamp", { value: time + delay });
+      [...inputs][0].dispatchEvent(event);
+    }
+  }`);
+  assert.deepEqual(await read("[speedPractice.advanced, speedPractice.waiting, speedPractice.index, speedPractice.held.size]"),
+    [true, false, 0, 0]);
+  await js("speedNotes(69)");
+  assert.equal(await js("speedPractice.index"), 1);
+  assert.match(await js('speedPractice.events.join(" ")'), /Clean run 3\/3.*MIDI cue ch 2.*ignored echo/);
   // The cue key is the last key signature at or before the selection's first bar.
   assert.deepEqual(await read(`(() => {
     const saved = measures;

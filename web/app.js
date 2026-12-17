@@ -988,6 +988,7 @@ function setZenMode(active, buildPassage = false, saved) {
     stopRoundPreview();
     plusOne = undefined;
     speedPractice = undefined;
+    byId("speed-log-text").value = "";
     first = selection.start;
     if (zenWholeSong) {
       first = zenWholeSong.first;
@@ -1321,6 +1322,7 @@ function enterSpeedPractice(saved) {
     clicks: new Set(),
     historyKey,
     scores: readRoundHistory(historyKey),
+    events: [],
     issues: readSpeedIssues(historyKey, steps),
     issuesChanged: true,
   };
@@ -1473,6 +1475,8 @@ function playSpeedTempoCue(raised, delay = 0) {
   // Rising tonic arpeggio for a faster tempo, falling from the fifth for a slower one.
   const pitches = raised ? [0, third, 7, 12].map((step) => 72 + tonic + step)
     : [7, third, 0].map((step) => 60 + tonic + step);
+  logSpeedEvent("Tempo " + Math.round(speedPractice.target * speedPractice.percent / 100) + " BPM · cue " +
+    pitches.map(noteName).join(" ") + " every 110 ms", performance.now() + delay);
   playPracticeArpeggio(pitches, 110, speedMidiOutput(), delay);
 }
 
@@ -1513,10 +1517,32 @@ function previewSpeedTempo(event) {
   gauge.style.setProperty("--tempo-preview", speedTempoAngle(speedTempoAtPointer(event)));
 }
 
+function logSpeedEvent(message, time = performance.now()) {
+  const events = speedPractice.events;
+  events.push(Math.round(time) + " ms  " + message);
+  if (events.length > 80) events.shift();
+}
+
+function logSpeedFailure(reason) {
+  logSpeedEvent("FAILED · " + reason);
+  speedPractice.lastFailure = speedPractice.events.slice();
+}
+
+function showSpeedLog() {
+  const failure = byId("speed-log-view").value === "failure";
+  const events = failure ? speedPractice.lastFailure : speedPractice.events;
+  const text = byId("speed-log-text");
+  text.value = ["Speed practice · " + (failure ? "Last failure" : "Recent events") + " · ms since page load",
+    ...(events.length ? events : ["No events yet."])].join("\n");
+  text.scrollTop = text.scrollHeight;
+  byId("speed-log-feedback").textContent = "";
+}
+
 function restartSpeedRound(pitch, pressedNotes) {
   const round = speedPractice;
   round.mistake = { played: pitch, expected: round.steps[round.index]?.pitches ?? [], step: round.index + 1 };
   const missing = round.mistake.expected.filter((expectedPitch) => !pressedNotes.has(expectedPitch));
+  logSpeedFailure("Wrong note " + noteName(pitch) + " · missing " + missing.map(noteName).join(" "));
   addSpeedIssues(round, round.index, missing, "wrong");
   saveSpeedIssues(round);
   stopSpeedMetronome();
@@ -1605,15 +1631,20 @@ function advanceSpeedRound(time) {
     round.timingInterrupted = false;
     const previous = round.percent;
     if (!timing) {
+      logSpeedEvent("Timing unavailable · repeat run");
       round.failure = "timing-unavailable";
     } else if (timingMisses.length) {
       for (const index of timingMisses) addSpeedIssues(round, index, round.steps[index].pitches, "timing");
       saveSpeedIssues(round);
+      const misses = timingMisses.slice(0, 12).map(i => "step " + (i + 1) + " " + timing.offsets[i] + " ms");
+      logSpeedFailure("Timing · " + timingMisses.length + " outside ±" + (timing.interval / 4).toFixed(1) +
+        " ms (negative is early) · " + misses.join(", "));
       failSpeedRound(round, "timing-off");
     } else {
       round.bestPercent = rememberSpeedBest(round.historyKey, Math.max(round.bestPercent ?? 0, round.percent));
       round.failures = 0;
       round.streak = Math.min(3, round.streak + 1);
+      logSpeedEvent("Clean run " + round.streak + "/3 at " + timing.bpm + " BPM");
       if (round.streak === 3 && round.percent < 100) {
         round.previousTempos.push(round.percent);
         round.percent = Math.min(100, round.percent + speedTempoIncrease(round));
@@ -2239,9 +2270,13 @@ function practiceCueKey(status, pitch, velocity) {
 }
 
 function sendPracticeMidiCue(output, command, pitches, velocity, time) {
-  const expiry = (time ?? performance.now()) + 100;
-  for (const pitch of pitches) practiceCueEchoes.set(practiceCueKey(command, pitch, velocity), expiry);
+  const scheduled = time ?? performance.now();
+  for (const pitch of pitches) practiceCueEchoes.set(practiceCueKey(command, pitch, velocity), scheduled);
   output.send(pitches.flatMap((pitch) => [command, pitch, velocity]), time);
+  if (speedPractice && (command & 0xf0) === 0x90 && command !== 0x99) {
+    logSpeedEvent("MIDI cue ch " + ((command & 15) + 1) + " on " + pitches.map(noteName).join(" ") +
+      " vel " + velocity, scheduled);
+  }
 }
 
 function releasePracticeMidiCue() {
@@ -2584,8 +2619,30 @@ function handleMidi(event) {
   const noteOn = command === 0x90 && velocity > 0;
   // Echoed cues must not count as played notes or complete a practice step.
   const cueKey = practiceCueKey(status, pitch, velocity);
-  const echoExpiry = practiceCueEchoes.get(cueKey);
-  if (practiceCueEchoes.delete(cueKey) && echoExpiry >= performance.now()) return;
+  const scheduled = practiceCueEchoes.get(cueKey);
+  let echo = false;
+  if (scheduled !== undefined) {
+    // A scheduled arpeggio can echo through multiple ports while the next run is active.
+    // Match each note against its MIDI timestamp, even if rendering delayed dispatch.
+    if ((status & 0x0f) === practiceCueChannel) {
+      const elapsed = event.timeStamp - scheduled;
+      echo = elapsed >= -5 && elapsed <= 300;
+    } else {
+      practiceCueEchoes.delete(cueKey);
+      echo = performance.now() <= scheduled + 100;
+    }
+  }
+  if (speedPractice && !(echo && (status & 0x0f) === 9)) {
+    const { index, steps, waiting, target, percent, streak } = speedPractice;
+    const source = [...inputs].indexOf(event.currentTarget) + 1;
+    const action = echo ? "ignored echo" : waiting ? "waiting" : !noteOn ? "release" :
+      "step " + (index + 1) + "/" + steps.length + " bar " + shownBar(steps[index].bar) +
+      " expected " + expected.map(noteName).join(" ") + " · " + Math.round(target * percent / 100) +
+      " BPM · streak " + streak + "/3";
+    logSpeedEvent("Input " + source + " ch " + ((status & 15) + 1) + (noteOn ? " on " : " off ") +
+      noteName(pitch) + " (" + pitch + ") vel " + velocity + " · " + action, event.timeStamp);
+  }
+  if (echo) return;
   if (!byId("scales").hidden) {
     playingStats.note(event.currentTarget, (status & 0x0f) * 128 + pitch, noteOn,
       { song: "scales", title: "Circle of fifths", mode: "scales" });
@@ -3604,6 +3661,25 @@ ui["piano-visualizer"].addEventListener("close", () => {
 });
 ui.speed.addEventListener("click", () => enterSpeedPractice());
 ui["speed-connect"].addEventListener("click", connectPracticeMidi);
+byId("speed-log-button").addEventListener("click", () => {
+  const view = byId("speed-log-view");
+  view.options[0].disabled = !speedPractice.lastFailure;
+  view.value = speedPractice.lastFailure ? "failure" : "recent";
+  byId("speed-log").showModal();
+  showSpeedLog();
+});
+byId("speed-log-view").addEventListener("change", showSpeedLog);
+byId("speed-log-copy").addEventListener("click", async () => {
+  const text = byId("speed-log-text");
+  try {
+    await navigator.clipboard.writeText(text.value);
+    byId("speed-log-feedback").textContent = "Copied";
+  } catch {
+    text.focus();
+    text.select();
+    byId("speed-log-feedback").textContent = "Text selected. Use your device’s Copy command.";
+  }
+});
 ui["speed-issues-button"].addEventListener("click", () => {
   if (!speedPractice?.issues.size) return;
   showSpeedIssues(speedPractice);
@@ -3671,7 +3747,7 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (ui.shortcuts.open || ui["library-dialog"].open || ui["playing-stats"].open || ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || ui["piano-visualizer"].open) return;
+  if (ui.shortcuts.open || ui["library-dialog"].open || ui["playing-stats"].open || ui["passage-dialog"].open || ui["round-details"].open || ui["round-timing"].open || ui["speed-issues"].open || byId("speed-log").open || ui["piano-visualizer"].open) return;
   if (document.querySelector(":popover-open")) return;
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === "?" && !event.repeat && !event.target.closest("input:not([type=range]), select, [contenteditable]")) {
