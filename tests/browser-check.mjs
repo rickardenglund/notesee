@@ -333,7 +333,7 @@ async function checkReader({ js, read, click, waitFor, viewport, reload, key }) 
   await js('ui["plus-one-goal"].value = "2"; ui["plus-one-goal"].dispatchEvent(new Event("change"))');
   await js('advancePlusOne(100); plusOne.wrongNotes++; advancePlusOne(200); advancePlusOne(300)');
   assert.deepEqual(await read('[plusOne.clean, plusOne.end]'), [1, 1]);
-  await waitFor('JSON.parse(localStorage.getItem("notesee-score"))?.choice === "file"');
+  await waitFor('JSON.parse(localStorage.getItem("notesee-recent-score"))?.choice === scoreIdentity');
   await reload();
   await waitFor("Boolean(plusOne)");
   assert.deepEqual(await read('[plusOne.forward, plusOne.clean, ui["plus-one-goal"].value]'), [true, 1, "2"]);
@@ -385,7 +385,7 @@ async function checkReader({ js, read, click, waitFor, viewport, reload, key }) 
   await click("#connect");
   await waitFor("!inputs.size && !access");
   assert(await js('ui["midi-toggle"].hidden && ui.connect.offsetHeight > 0 && ui["midi-panel"].contains(ui.play)'));
-  await js('localStorage.removeItem("notesee-score")');
+  await js('localStorage.removeItem("notesee-recent-score")');
 }
 
 async function checkMidiAndPractice({ js, read, key, waitFor, whileHidden, reload }) {
@@ -518,7 +518,7 @@ async function checkMidiAndPractice({ js, read, key, waitFor, whileHidden, reloa
   assert.equal(await js('localStorage.getItem("notesee-bars-to-show")'), "3");
   await note(62, 400);
   assert.deepEqual(await read("expected"), [64]);
-  await waitFor('JSON.parse(localStorage.getItem("notesee-score"))?.choice === "file"');
+  await waitFor('JSON.parse(localStorage.getItem("notesee-recent-score"))?.choice === scoreIdentity');
   await reload();
   await waitFor("Boolean(plusOne)");
   assert.equal(await js("plusOne.start"), 0);
@@ -1046,7 +1046,7 @@ async function checkPlayingStats({ js, read, click, key, reload, viewport, waitF
   await key("\uE00C");
   await click("#library");
   assert.deepEqual(await read(`(() => {
-    const row = document.querySelector('[data-score="file"]');
+    const row = [...ui["library-results"].querySelectorAll("button")].find(button => button.dataset.score === scoreIdentity);
     const bar = row.querySelector("progress");
     return [row.querySelector("b").textContent, bar.value, bar.max,
       document.querySelector('[data-score="Schumann_Traeumerei_Op_15_No_7"] progress').value];
@@ -1095,7 +1095,8 @@ async function checkLocalScores({ js, click, reload, waitFor }) {
   await writeFile(join(profile, "scores", "catalog.json"), JSON.stringify({
     [filename]: { id: legacyId, title: "Moved score", bars: 2 },
   }));
-  await js(`localStorage.setItem("notesee-score", JSON.stringify({ choice: "${legacyId}" }));
+  await js(`localStorage.removeItem("notesee-recent-score");
+    localStorage.setItem("notesee-score", JSON.stringify({ choice: "${legacyId}" }));
     localStorage.setItem("notesee-passages:${legacyId}", JSON.stringify([
       { name: "Saved before move", letter: "A", range: { start: 0, end: 0 } },
     ]));
@@ -1115,6 +1116,42 @@ async function checkLocalScores({ js, click, reload, waitFor }) {
   await rm(file);
   await reload();
   assert.equal(await js("libraryChoice === defaultScore"), true);
+}
+
+async function checkImportedScores({ js, click, reload, waitFor }) {
+  const legacy = { choice: "file", filename: "Earlier import.musicxml", data: Buffer.from(fixture()).toString("base64") };
+  await js(`localStorage.removeItem("notesee-recent-score");
+    localStorage.setItem("notesee-score", ${JSON.stringify(JSON.stringify(legacy))});`);
+  await reload();
+  const earlier = await js("scoreIdentity");
+  assert.equal(await js("ui.title.textContent"), legacy.filename);
+  assert.equal(await js('localStorage.getItem("notesee-score") === null'), true);
+  assert.equal(await js("savedImport(scoreIdentity).filename"), legacy.filename);
+
+  const filename = "Later import.xml";
+  await js(`(() => {
+    const selection = new DataTransfer();
+    selection.items.add(new File([${JSON.stringify(fixture() + "\n\n")}], ${JSON.stringify(filename)}));
+    ui.file.files = selection.files;
+    ui.file.dispatchEvent(new Event("change"));
+  })()`);
+  await waitFor(`!loading && ui.title.textContent === ${JSON.stringify(filename)}`);
+  const later = await js("scoreIdentity");
+  assert.notEqual(later, earlier);
+  await js("openLibraryScore(defaultScore)");
+  await reload();
+  await click("#library");
+  assert.equal(await js('Array.from(ui["library-results"].querySelectorAll("h3"), heading => heading.textContent).includes("Imported scores")'), true);
+  for (const [identity, name] of [[earlier, legacy.filename], [later, filename]]) {
+    await js(`ui["library-search"].value = ${JSON.stringify(name)};
+      ui["library-search"].dispatchEvent(new Event("input"));`);
+    await click(`[data-score="${identity}"]`);
+    await waitFor(`!loading && scoreIdentity === ${JSON.stringify(identity)}`);
+    assert.equal(await js("ui.title.textContent"), name);
+    if (identity === earlier) await click("#library");
+  }
+  await reload();
+  assert.equal(await js("scoreIdentity"), later);
 }
 
 async function checkUserLocalScores({ js, click, waitFor }) {
@@ -1159,6 +1196,7 @@ try {
     ["Speed practice tempo, clean-run streak, failure cue, and MIDI lifecycle", checkSpeedPractice],
     ["Playing stats MIDI activity, daily attribution, filters, and persistence", checkPlayingStats],
     ["Local score discovery, opening, and saved history", checkLocalScores],
+    ["Imported score library, legacy migration, and reopening", checkImportedScores],
   ];
   for (const [name, check] of checks) {
     const page = await openPage(send, "https://127.0.0.1:" + port);

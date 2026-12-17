@@ -30,6 +30,8 @@ function starterScore(key) {
 const localScoreDirectory = "./local-scores/";
 const canLoadLocalScores = ["localhost", "127.0.0.1"].includes(location.hostname);
 const defaultScore = "Schumann_Traeumerei_Op_15_No_7";
+const importPrefix = "imported-score:";
+const legacyImport = "file:legacy";
 let localScores = new Map();
 let localCatalog;
 
@@ -62,6 +64,16 @@ function openLibraryScore(choice) {
   }
   const score = localScores.get(choice);
   if (score) return loadScore(null, score, choice);
+  const saved = savedImport(choice);
+  if (saved) {
+    try {
+      const bytes = Uint8Array.from(atob(saved.data), character => character.charCodeAt(0));
+      const file = new File([bytes], saved.filename);
+      return loadScore(file, saved, choice === legacyImport ? "file" : choice);
+    } catch {
+      showScoreError("Could not reopen this saved file. Try opening the original MusicXML again.");
+    }
+  }
 }
 
 function getPreference(key) {
@@ -75,9 +87,53 @@ function getPreference(key) {
 function setPreference(key, value) {
   try {
     localStorage.setItem("notesee-" + key, value);
+    return true;
   } catch {
-    // Keep using the current settings when browser storage is unavailable or full.
+    return false;
   }
+}
+
+function scorePreference(key) {
+  try {
+    return JSON.parse(getPreference(key));
+  } catch {
+    return null;
+  }
+}
+
+function savedImport(choice) {
+  if (typeof choice !== "string" || !choice.startsWith("file:")) return;
+  const legacy = choice === legacyImport;
+  const score = scorePreference(legacy ? "score" : importPrefix + choice);
+  if (typeof score?.filename === "string" && typeof score.data === "string" && score.data &&
+      (!legacy || score.choice === "file")) {
+    return legacy ? { ...score, legacy: true } : score;
+  }
+}
+
+function importedLibrary() {
+  const scores = new Map();
+  const prefix = "notesee-" + importPrefix;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue;
+      const choice = key.slice(prefix.length);
+      const score = savedImport(choice);
+      if (score) {
+        const { data, ...metadata } = score;
+        scores.set(choice, metadata);
+      }
+    }
+  } catch {
+    // The active score remains available when browser storage is unavailable.
+  }
+  const legacy = savedImport(legacyImport);
+  if (legacy) scores.set(legacyImport, { filename: legacy.filename });
+  if (renderer && libraryChoice.startsWith("file:") && !scores.has(libraryChoice)) {
+    scores.set(libraryChoice, { title: ui.title.textContent, composer: ui.composer.textContent,
+      subtitle: ui.subtitle.textContent, bars: measures.length });
+  }
+  return scores;
 }
 
 function scoreOpenCount(key) {
@@ -90,25 +146,24 @@ function searchText(text) {
 }
 
 let libraryTimes;
+let libraryImports;
 function renderLibrary() {
   const results = ui["library-results"];
   const query = searchText(ui["library-search"].value);
   const words = query.split(" ");
-  const entries = [...Object.entries(starterScores), ...localScores];
-  if (libraryChoice === "file") {
-    entries.unshift(["file", { title: ui.title.textContent, composer: ui.composer.textContent,
-      subtitle: "Imported MusicXML", bars: measures.length }]);
-  }
+  const imports = libraryImports;
+  const entries = [...Object.entries(starterScores), ...localScores, ...imports];
   const matches = [];
   for (const [key, score] of entries) {
-    const credit = [score.catalogCredit || score.composer, score.subtitle].filter(Boolean).join(" · ");
     const title = score.title || score.filename?.replace(/\.[^.]+$/, "");
-    const text = searchText([title, credit, score.catalogTitle, key].join(" "));
+    const filename = imports.has(key) && title !== score.filename ? score.filename : "";
+    const credit = [score.catalogCredit || score.composer, score.subtitle, filename].filter(Boolean).join(" · ");
+    const text = searchText([title, credit, score.catalogTitle, score.filename, key].join(" "));
     if (!words.every(word => text.includes(word))) continue;
     matches.push({ key, score, title, credit, opens: scoreOpenCount(key) });
   }
   const frequent = query ? [] : matches.filter(item =>
-    item.opens && item.key !== libraryChoice && !localScores.has(item.key))
+    item.opens && item.key !== libraryChoice && Object.hasOwn(starterScores, item.key))
     .sort((a, b) => b.opens - a.opens).slice(0, 5);
   results.replaceChildren();
   function group(label, items) {
@@ -125,8 +180,7 @@ function renderLibrary() {
       name.textContent = title;
       const detail = document.createElement("span");
       detail.textContent = credit;
-      const song = key === "file" ? scoreIdentity : key;
-      const ms = libraryTimes.get(song);
+      const ms = libraryTimes.get(key);
       const stats = document.createElement("span");
       stats.className = "library-practice";
       const time = document.createElement("b");
@@ -134,7 +188,7 @@ function renderLibrary() {
       stats.append(time);
       const bars = score.bars ?? (key === libraryChoice && renderer ? measures.length : 0);
       if (bars) {
-        const played = playingStats.barsFor(song).size;
+        const played = playingStats.barsFor(key).size;
         const progress = document.createElement("progress");
         progress.max = bars;
         progress.value = played;
@@ -147,46 +201,60 @@ function renderLibrary() {
   }
   if (!query && renderer) group("Now open", matches.filter(item => item.key === libraryChoice));
   group("Most opened", frequent);
+  group("Imported scores", matches.filter(item => imports.has(item.key) &&
+    (query || !renderer || item.key !== libraryChoice))
+    .sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base", numeric: true })));
   group("Local scores", matches.filter(item => localScores.has(item.key) &&
     (query || !renderer || item.key !== libraryChoice)));
   group(query ? "Results" : "Browse A–Z", matches.filter(item =>
-    (query || !renderer || item.key !== libraryChoice) && !frequent.includes(item) && !localScores.has(item.key))
+    (query || !renderer || item.key !== libraryChoice) && !frequent.includes(item) && Object.hasOwn(starterScores, item.key))
     .sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base", numeric: true })));
   if (!matches.length) results.textContent = "No matching scores. Try a different title or composer.";
   ui["library-count"].textContent = matches.length + (matches.length === 1 ? " score" : " scores");
   results.scrollTop = 0;
 }
 
-function rememberScore(source, choice, scoreRenderer) {
-  if (choice !== "file") {
-    setPreference("score", JSON.stringify({ choice }));
-  } else if (source instanceof File) {
-    const reader = new FileReader();
-    reader.addEventListener("load", () => {
-      if (renderer !== scoreRenderer) return;
-      const data = reader.result.slice(reader.result.indexOf(",") + 1);
-      setPreference("score", JSON.stringify({ choice, filename: source.name, data }));
+function showScoreError(message) {
+  ui["score-error"].textContent = message;
+  ui["score-error"].hidden = false;
+}
+
+async function saveImportedScore(file, identity, legacy) {
+  try {
+    const url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener("load", () => resolve(reader.result));
+      reader.addEventListener("error", () => reject(reader.error));
+      reader.readAsDataURL(file);
     });
-    reader.readAsDataURL(source);
+    const score = {
+      filename: file.name,
+      title: ui.title.textContent,
+      composer: ui.composer.textContent,
+      subtitle: ui.subtitle.textContent,
+      bars: measures.length,
+      data: url.slice(url.indexOf(",") + 1),
+    };
+    if (!setPreference(importPrefix + identity, JSON.stringify(score))) {
+      showScoreError("Opened the score, but browser storage is full or unavailable. This file may need to be reopened from disk.");
+      return;
+    }
+    if (setPreference("recent-score", JSON.stringify({ choice: identity })) && legacy) {
+      localStorage.removeItem("notesee-score");
+    }
+  } catch {
+    showScoreError("Opened the score, but could not save a copy in this browser.");
   }
 }
 
 async function loadRecentScore() {
-  try {
-    const saved = JSON.parse(getPreference("score"));
-    if (saved?.choice === "file" && saved.filename && saved.data) {
-      const bytes = Uint8Array.from(atob(saved.data), (character) => character.charCodeAt(0));
-      const file = new File([bytes], saved.filename);
-      await loadScore(file, { filename: file.name }, "file");
-      if (renderer) return;
-    }
-    if (saved) {
-      if (!Object.hasOwn(starterScores, saved.choice)) await refreshLocalScores();
-      await openLibraryScore(saved.choice);
-      if (renderer) return;
-    }
-  } catch {
-    // An unreadable saved score falls back to the library.
+  const saved = scorePreference("recent-score") ?? scorePreference("score");
+  if (saved) {
+    const choice = saved.choice === "file" ? legacyImport : saved.choice;
+    if (typeof choice === "string" && !choice.startsWith("file:") &&
+        !Object.hasOwn(starterScores, choice)) await refreshLocalScores();
+    await openLibraryScore(choice);
+    if (renderer) return;
   }
   return openLibraryScore(defaultScore);
 }
@@ -1064,18 +1132,21 @@ async function loadScore(source, metadata, choice) {
 
     previous?.clear();
     pressed.clear();
-    libraryChoice = choice;
+    libraryChoice = identity;
     const sheet = candidate.Sheet;
-    ui.title.textContent = metadata.title || sheet.TitleString || metadata.filename;
+    const filename = metadata.filename || source.name;
+    const sheetTitle = sheet.TitleString === "Untitled Score" && filename ? filename : sheet.TitleString;
+    ui.title.textContent = metadata.title || sheetTitle || filename;
     ui.composer.textContent = metadata.composer ?? sheet.ComposerString;
     ui.subtitle.textContent = metadata.subtitle ?? sheet.SubtitleString;
     if (inputs.size) startPractice();
     drawCursor();
-    rememberScore(source, choice, candidate);
     scoreIdentity = identity;
     ui["passage-name"].value = "";
     ui["passage-feedback"].value = "";
     refreshPassages();
+    if (choice === "file") await saveImportedScore(source, identity, metadata.legacy);
+    else setPreference("recent-score", JSON.stringify({ choice: identity }));
   } catch (error) {
     console.error(error);
     if (stage.isConnected) stage.replaceWith(oldStage);
@@ -1089,8 +1160,7 @@ async function loadScore(source, metadata, choice) {
     practice = previousPractice;
     expected = previousExpected;
     if (renderer) buildBarSelection();
-    ui["score-error"].textContent = "Could not open this score. Try a valid .musicxml, .xml or .mxl file.";
-    ui["score-error"].hidden = false;
+    showScoreError("Could not open this score. Try a valid .musicxml, .xml or .mxl file.");
   } finally {
     loading = false;
     updateControls();
@@ -3255,6 +3325,7 @@ ui.file.addEventListener("change", () => {
 ui.library.addEventListener("click", async () => {
   playingStats.stop();
   libraryTimes = playingStats.summary();
+  libraryImports = importedLibrary();
   ui["library-search"].value = "";
   renderLibrary();
   ui["library-dialog"].showModal();
