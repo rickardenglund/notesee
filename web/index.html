@@ -6,14 +6,14 @@
   <meta name="description" content="Read piano scores by page, focus on a passage in Zen mode, and practice with a MIDI keyboard.">
   <meta name="theme-color" content="#221d28">
   <title>Notesee | Piano score reader</title>
-  <link rel="stylesheet" href="./style.css?v=run-log">
+  <link rel="stylesheet" href="./style.css?v=selection-brackets">
   <link rel="stylesheet" href="./piano-visualizer.css?v=native-orbits">
   <script defer src="./vendor/opensheetmusicdisplay.min.js"></script>
   <script defer src="./scores/scores.js?v=local-library"></script>
   <script defer src="./piano-visualizer.js?v=dithered-orbits"></script>
   <script defer src="./playing-stats.js?v=fifths"></script>
-  <script defer src="./scales.js?v=scale-midi"></script>
-  <script defer src="./app.js?v=run-log"></script>
+  <script defer src="./scales.js?v=scale-ranks"></script>
+  <script defer src="./app.js?v=midi-scroll"></script>
 </head>
 <body>
   <header class="masthead">
@@ -97,6 +97,11 @@
             <span id="scale-progress"></span>
             <span aria-hidden="true">•••</span>
           </button>
+          <div id="scale-legend" hidden>
+            <strong>Timing SD (ms) · Velocity SD</strong><br>
+            Lower means steadier play
+            <div id="scale-ranks" hidden><span class="best">Best</span> <span class="worst">Worst</span></div>
+          </div>
           <button class="secondary" id="scale-connect">Connect MIDI</button>
           <span id="scale-midi" role="status"></span>
           <div id="scale-stats" hidden>
@@ -173,7 +178,7 @@
             <p><strong>Scales</strong> lets you play any major scale on MIDI. Play two octaves up and down with both hands. Click a key for stats. Lower timing and velocity variation means more even playing.</p>
             <p><strong>Zen</strong> enlarges the selection or the whole piece. Use the arrow keys to move and 1–9 to set the number of bars.</p>
             <p><strong>Follow</strong> the score by connecting a MIDI keyboard. The cursor advances as you play.</p>
-            <p>Select bars for more options.</p>
+            <p><strong>Select a passage</strong> by tapping the first and last bars, even on different pages. Tap either bar number in the selection toolbar to jump there and drag its handle to trim.</p>
             <p><strong>Loop</strong> repeats the passage when you press Play.</p>
             <p><strong>Practice +1</strong> adds one step at a time from either end. A clean run has no wrong notes.</p>
             <p><strong>Speed</strong> raises the tempo after three clean runs in time with the metronome.</p>
@@ -220,6 +225,7 @@
         </div>
       </div>
       <div id="frame" class="frame" tabindex="0" role="region" aria-label="Piano sheet music">
+        <button type="button" class="selection-continuation" data-jump-edge="start" hidden></button>
         <div id="score-view">
           <div id="score" class="score-notation"></div>
           <div id="bar-selection" role="group" aria-label="Select bars for practice"></div>
@@ -229,6 +235,7 @@
             <div class="selection-handle" data-edge="end" role="slider" aria-label="Selection end" tabindex="0"></div>
           </div>
         </div>
+        <button type="button" class="selection-continuation" data-jump-edge="end" hidden></button>
         <svg id="score-context" aria-hidden="true" focusable="false"></svg>
         <p id="score-error" role="alert" hidden></p>
       </div>
@@ -335,7 +342,14 @@
 
     <section class="practice" aria-label="Practice and playback">
       <div class="selection-tools">
-        <p id="selection-status" role="status">Choose the first and last bar to practise a passage.</p>
+        <div class="selection-summary">
+          <div id="selection-links" hidden>
+            <button type="button" data-jump-edge="start"></button>
+            <span id="selection-end">– <button type="button" data-jump-edge="end"></button></span>
+          </div>
+          <span id="selection-next" role="status">Next tap starts a selection</span>
+          <p id="selection-status" role="status">Choose the first and last bar to practise a passage.</p>
+        </div>
         <div id="selection-actions" hidden>
           <label class="sustain-control"><input type="checkbox" id="loop"> Loop</label>
           <select id="build-direction" aria-label="Build +1 passage">

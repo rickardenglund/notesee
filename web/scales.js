@@ -48,13 +48,50 @@ class ScaleTrainer {
   }
 
   updateCircle() {
+    // Rank the displayed averages so identical numbers always share a rank.
+    const summaries = majorKeys.map(name => {
+      const result = this.results[name];
+      if (!result) return;
+      const [left, right] = result.hands;
+      return [0, 1, 3].map(index => Math.round((Number(left[index]) + Number(right[index])) / 2));
+    });
+    const completed = summaries.filter(Boolean);
+    const ranks = [0, 1, 2].map(index => {
+      const values = completed.map(summary => summary[index]);
+      const low = Math.min(...values);
+      const high = Math.max(...values);
+      if (low === high) return {};
+      return index === 0 ? { [high]: "best", [low]: "worst" } : { [low]: "best", [high]: "worst" };
+    });
     this.buttons.forEach((button, i) => {
       const name = majorKeys[i];
-      const played = Boolean(this.results[name]);
-      button.classList.toggle("played", played);
-      button.setAttribute("aria-label", name + " major, " + (played ? "played" : "unplayed"));
+      const summary = summaries[i];
+      button.textContent = name;
+      button.removeAttribute("title");
+      if (summary) {
+        const [bpm, timing, velocity] = summary;
+        const labels = [bpm + " BPM", "timing SD " + timing + " ms", "velocity SD " + velocity];
+        const [speed, time, touch] = summary.map((value, index) => {
+          const metric = document.createElement("span");
+          metric.textContent = index === 0 ? labels[index] : value;
+          const rank = ranks[index][value];
+          if (rank) {
+            metric.className = rank;
+            labels[index] += " (" + rank + ")";
+          }
+          return metric;
+        });
+        const spread = document.createElement("span");
+        spread.append(time, " · ", touch);
+        button.append(speed, spread);
+        button.title = "Latest run, averaged across hands: " + labels.join(", ");
+      }
+      button.classList.toggle("played", Boolean(summary));
+      button.setAttribute("aria-label", name + " major, " + (button.title || "unplayed"));
     });
-    byId("scale-progress").textContent = Object.keys(this.results).length + " / 12";
+    byId("scale-legend").hidden = !completed.length;
+    byId("scale-ranks").hidden = !completed.some(values => values.some((value, i) => ranks[i][value]));
+    byId("scale-progress").textContent = completed.length + " / 12";
     try {
       sessionStorage.setItem("notesee-scales", JSON.stringify(this.results));
     } catch {

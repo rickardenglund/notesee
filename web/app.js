@@ -288,6 +288,7 @@ let selectionAnchor;
 let barDrag;
 let edgeDrag;
 const selectionBars = new Map();
+let centeredStaff;
 let loading = false;
 let libraryChoice = defaultScore;
 let scoreIdentity;
@@ -381,10 +382,6 @@ function render(direction = 0) {
   if (pageIndex < 0) pageIndex = 0;
   first = pages[pageIndex].start;
   for (const [index, page] of pages.entries()) page.element.hidden = index !== pageIndex;
-  if (selection && (selection.end < first || selection.start > last())) {
-    selection = undefined;
-    selectionAnchor = undefined;
-  }
   buildBarSelection();
   renderedFirst = first;
   drawCursor();
@@ -394,6 +391,9 @@ function render(direction = 0) {
 function engravePages(width) {
   ui.score.style.width = width + "px";
   renderer.Zoom = width / portraitWidth;
+  // Compact mode leaves just one staff space between systems. Reserve the
+  // 18px rehearsal mark, pointer and clearance, even when the score is scaled down.
+  renderer.EngravingRules.MinSkyBottomDistBetweenSystems = Math.max(1, 36 / (10 * renderer.Zoom));
   renderer.setOptions({ pageFormat: "A4_P", newPageFromXML: true, renderSingleHorizontalStaffline: false });
   setMultiMeasureRests(false);
   engraveRange(0, measures.length - 1);
@@ -413,6 +413,7 @@ function buildBarSelection() {
   const origin = overlay.getBoundingClientRect();
   const buttons = [];
   selectionBars.clear();
+  centeredStaff = undefined;
   for (let index = first; index <= last(); index++) {
     const groups = renderer.GraphicSheet.MeasureList[index]?.map((staff) => staff?.getSVGGElement())
       .filter((group) => pages[pageIndex].element.contains(group));
@@ -424,12 +425,16 @@ function buildBarSelection() {
     const top = Math.min(...bounds.map((rect) => rect.top)) - 4;
     const bottom = Math.max(...bounds.map((rect) => rect.bottom)) + 4;
     const box = { left: left - origin.left, right: right - origin.left, top: top - origin.top, height: bottom - top };
+    box.staff = groups[0];
+    box.staffTop = staves[0].top - origin.top;
+    box.staffBottom = staves.at(-1).bottom - origin.top;
     selectionBars.set(index, box);
     const button = document.createElement("button");
     button.type = "button";
     button.className = "score-bar";
     button.dataset.bar = index;
     button.setAttribute("aria-label", "Bar " + shownBar(index));
+    button.setAttribute("aria-describedby", "selection-next");
     Object.assign(button.style, {
       left: box.left + "px",
       top: box.top + "px",
@@ -442,7 +447,7 @@ function buildBarSelection() {
   drawPassageMarks();
   // The overlays can be rebuilt during a resize while the pointer is still held.
   if (barDrag && (!selectionBars.has(barDrag.start) || !selectionBars.has(barDrag.end))) barDrag = undefined;
-  if (edgeDrag && (!selection || !selectionBars.has(edgeDrag.range.start) || !selectionBars.has(edgeDrag.range.end))) {
+  if (edgeDrag && (!selection || !selectionBars.has(edgeDrag.range[edgeDrag.edge]))) {
     edgeDrag = undefined;
   }
   updateBarSelection();
@@ -473,7 +478,11 @@ function measureCuts(index, left, right, originX) {
   const cuts = [{ time: 0, x: left }];
   let previousRight = left;
   for (const [time, bounds] of [...entries].sort(([a], [b]) => a - b)) {
-    if (time > 0) cuts.push({ time, x: Math.max(cuts.at(-1).x, Math.min(right, (previousRight + bounds.left) / 2)) });
+    if (time > 0) cuts.push({
+      time,
+      x: Math.max(cuts.at(-1).x, Math.min(right, (previousRight + bounds.left) / 2)),
+      noteX: (bounds.left + bounds.right) / 2,
+    });
     previousRight = bounds.right;
   }
   cuts.push({ time: duration, x: right });
@@ -580,6 +589,9 @@ function updateBarSelection() {
   positionSelectionHandles(grips);
   for (const button of ui["bar-selection"].children) {
     const index = Number(button.dataset.bar);
+    button.classList.toggle("finish-selection", selectionAnchor !== undefined);
+    // When selecting backwards, the second tap sets the left boundary.
+    button.classList.toggle("preview-right", selectionAnchor !== undefined && index >= selectionAnchor);
     button.setAttribute("aria-pressed", Boolean(range && index >= range.start && index <= range.end));
     button.style.setProperty("--trim-left", (trims.get(index)?.start ?? 0) + "px");
     button.style.setProperty("--trim-right", (trims.get(index)?.end ?? 0) + "px");
@@ -590,8 +602,40 @@ function updateBarSelection() {
   ui.speed.disabled = ui["plus-one"].disabled;
   ui["selection-actions"].hidden = !selection;
   if (!selection) ui.loop.checked = false;
-  const message = selection ? barRange(selection.start, selection.end) + " selected · Drag edges to trim"
-    : "Select bars to practise +1, build speed or save a passage.";
+  updateSelectionSummary();
+}
+
+function updateSelectionSummary() {
+  const pending = selectionAnchor !== undefined;
+  const next = byId("selection-next");
+  const hint = pending ? "Next tap ends the selection" : selection ? "Next tap starts a new selection" : "Next tap starts a selection";
+  if (next.textContent !== hint) next.textContent = hint;
+  byId("selection-links").hidden = !selection;
+  byId("selection-end").hidden = pending;
+  let message = "Tap a bar on any page.";
+  if (selection) {
+    const { start, end } = selection;
+    const bars = end - start + 1;
+    const count = pageForBar(end) - pageForBar(start) + 1;
+    message = pending ? "Tap a bar on any page."
+      : bars + (bars === 1 ? " bar" : " bars") + " · " + count + (count === 1 ? " page" : " pages") +
+        " · Drag edges to trim";
+  }
+  for (const button of selectionJumps) {
+    const edge = button.dataset.jumpEdge;
+    const start = edge === "start";
+    const continuation = button.classList.contains("selection-continuation");
+    if (continuation) {
+      button.hidden = !selection || pending || selection.end < first || selection.start > last() ||
+        (start ? selection.start >= first : selection.end <= last());
+    }
+    if (!selection || button.hidden) continue;
+    const bar = shownBar(selection[edge]);
+    const label = continuation ? (start ? "← From bar " + bar : "To bar " + bar + " →")
+      : (pending ? "Start at bar " : "Bar ") + bar + " ↗";
+    if (button.textContent !== label) button.textContent = label;
+    button.setAttribute("aria-label", "Jump to selection " + edge + ", bar " + bar);
+  }
   if (ui["selection-status"].textContent !== message) ui["selection-status"].textContent = message;
 }
 
@@ -615,13 +659,17 @@ function drawPassageMarks() {
   for (const { letter, name, range } of passages) {
     const box = selectionBars.get(range.start);
     if (!box) continue;
-    let group = groups.get(range.start);
+    const noteX = range.startAt > 0
+      ? selectionCuts(range, "start").find(cut => cut.time === range.startAt)?.noteX
+      : undefined;
+    const key = range.start + ":" + (noteX === undefined ? 0 : range.startAt);
+    let group = groups.get(key)?.group;
     if (!group) {
       group = document.createElement("div");
       group.className = "rehearsal-letters";
-      group.style.left = (box.left + 3) + "px";
-      group.style.top = box.top + "px";
-      groups.set(range.start, group);
+      group.style.left = (noteX ?? box.left + 3) + "px";
+      if (noteX !== undefined) group.style.transform = "translate(-50%, -100%)";
+      groups.set(key, { group, box });
     }
     const mark = document.createElement("button");
     mark.type = "button";
@@ -629,10 +677,62 @@ function drawPassageMarks() {
     mark.dataset.letter = letter;
     mark.textContent = letter;
     mark.title = letter + " — " + name;
+    if (range.end > last() && range.end < measures.length) {
+      mark.title += " · Through bar " + shownBar(range.end) + " on page " + (pageForBar(range.end) + 1);
+    }
     mark.setAttribute("aria-label", "Select passage " + mark.title);
+    mark.onpointerenter = event => {
+      if (event.pointerType !== "touch") previewPassage(range);
+    };
+    mark.onfocus = () => {
+      if (mark.matches(":focus-visible")) previewPassage(range);
+    };
+    mark.onpointerleave = mark.onblur = clearPassagePreview;
     group.append(mark);
   }
-  ui["passage-marks"].replaceChildren(...groups.values());
+  const overlay = ui["passage-marks"];
+  overlay.replaceChildren(...Array.from(groups.values(), item => item.group));
+  if (!groups.size) return;
+  const origin = overlay.getBoundingClientRect();
+  for (const { group, box } of groups.values()) {
+    // Only ink directly under the label should push it away from its staff.
+    const bounds = group.getBoundingClientRect();
+    let top = box.staffTop;
+    for (const glyph of box.staff.querySelectorAll("path, text, rect, line, polygon, ellipse")) {
+      const rect = glyph.getBoundingClientRect();
+      if (rect.right >= bounds.left - 2 && rect.left <= bounds.right + 2) {
+        top = Math.min(top, rect.top - origin.top);
+      }
+    }
+    group.style.top = (top - 6) + "px";
+  }
+}
+
+function clearPassagePreview() {
+  ui["passage-marks"].querySelector(".passage-preview")?.remove();
+}
+
+function previewPassage(range) {
+  clearPassagePreview();
+  const preview = document.createElement("div");
+  preview.className = "passage-preview";
+  preview.setAttribute("aria-hidden", "true");
+  for (const [index, box] of selectionBars) {
+    if (index < range.start || index > range.end) continue;
+    let { left, right } = box;
+    if (index === range.start && range.startAt !== undefined) {
+      left = selectionCuts(range, "start").find(cut => cut.time === range.startAt)?.x ?? left;
+    }
+    if (index === range.end && range.endAt !== undefined) {
+      right = selectionCuts(range, "end").find(cut => cut.time === range.endAt)?.x ?? right;
+    }
+    const bar = document.createElement("div");
+    Object.assign(bar.style, {
+      left: left + "px", top: box.top + "px", width: right - left + "px", height: box.height + "px",
+    });
+    preview.append(bar);
+  }
+  ui["passage-marks"].prepend(preview);
 }
 
 function updatePassageControls() {
@@ -739,7 +839,10 @@ function selectPassage(letter) {
 ui.passages.addEventListener("change", () => selectPassage(ui.passages.value));
 ui["passage-marks"].addEventListener("click", event => {
   const mark = event.target.closest(".rehearsal-mark");
-  if (mark) selectPassage(mark.dataset.letter);
+  if (mark) {
+    clearPassagePreview();
+    selectPassage(mark.dataset.letter);
+  }
 });
 window.addEventListener("storage", event => {
   if (scoreIdentity && (event.key === null || event.key === "notesee-passages:" + scoreIdentity)) refreshPassages();
@@ -1194,6 +1297,7 @@ function changeZoom(delta) {
 
 function startPractice() {
   if (!renderer) return;
+  centeredStaff = undefined;
   pressed.clear();
   practice = renderer.Sheet.MusicPartManager.getIterator(measures[first].AbsoluteTimestamp);
   findExpected();
@@ -2700,7 +2804,10 @@ function handleMidi(event) {
     practice.moveToNext();
     findExpected();
     if (zenMode && !expected.length) goToBar(selection.start);
-    else followPosition();
+    else {
+      followPosition();
+      if (!zenMode && expected.length) centerStaff(practice.CurrentMeasureIndex);
+    }
   }
 }
 
@@ -3155,11 +3262,25 @@ function scoreNoteheads(start, end) {
 function mapPlaybackNoteheads() {
   if (!playback?.notes) return;
   const noteheads = scoreNoteheads(first, last());
+  centeredStaff = undefined;
   playback.noteheads = noteheads;
   playback.visibleNotes = playback.notes.filter(({ note }) => noteheads.has(note));
 }
 
+function centerStaff(bar) {
+  const box = selectionBars.get(bar);
+  if (!box || centeredStaff === box.staffTop) return;
+  centeredStaff = box.staffTop;
+  // Use staff lines, not the varying heights of notes and markings in each bar.
+  const middle = ui["bar-selection"].getBoundingClientRect().top + (box.staffTop + box.staffBottom) / 2;
+  const top = document.querySelector(".toolbar").offsetHeight;
+  const bottom = innerHeight - document.querySelector(".practice").offsetHeight;
+  if (bottom <= top) return;
+  window.scrollBy({ top: middle - (top + bottom) / 2, behavior: reducedMotion.matches ? "instant" : "smooth" });
+}
+
 function animatePlayback() {
+  centerStaff(playback.bar);
   const elapsed = performance.now() - playback.startTime;
   const active = new Set();
   for (const { note, onset, release } of playback.visibleNotes) {
@@ -3180,6 +3301,8 @@ function animatePlayback() {
 
 function stopPlayback() {
   if (!playback) return;
+  if (centeredStaff !== undefined) window.scrollTo({ top: window.scrollY, behavior: "instant" });
+  centeredStaff = undefined;
   const { output, timer, worker, sounding, pedalDown, animation, highlighted } = playback;
   playback = undefined;
   clearTimeout(timer);
@@ -3346,6 +3469,7 @@ async function togglePlayback() {
             render(Math.sign(first - previous));
             updateControls();
           }
+          current.bar = playedBar;
           playedPage = page;
         }
         const nextDelay = schedule[nextEvent]?.delay ?? duration;
@@ -3430,6 +3554,17 @@ ui["library-results"].addEventListener("click", async event => {
 ui.previous.addEventListener("click", () => goToPage(pageIndex - 1));
 ui.next.addEventListener("click", () => goToPage(pageIndex + 1));
 ui.jump.addEventListener("change", () => goToPage(Number(ui.jump.value) - 1));
+const selectionJumps = document.querySelectorAll("[data-jump-edge]");
+for (const button of selectionJumps) {
+  button.addEventListener("click", () => {
+    if (!selection || loading || zenMode) return;
+    const edge = button.dataset.jumpEdge;
+    if (!selectionBars.has(selection[edge])) goToBar(selection[edge]);
+    const handle = ui["selection-handles"].querySelector(`[data-edge="${edge}"]`);
+    handle.focus({ preventScroll: true });
+    handle.scrollIntoView({ block: "center", inline: "center" });
+  });
+}
 const selectionOverlay = ui["bar-selection"];
 selectionOverlay.addEventListener("pointerdown", (event) => {
   const button = event.target.closest(".score-bar");

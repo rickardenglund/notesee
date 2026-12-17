@@ -114,7 +114,7 @@ async function openPage(send, url) {
       context,
       actions: [{ type: "key", id: "keys", actions: [{ type: "keyDown", value }, { type: "keyUp", value }] }],
     }),
-    click: async (selector) => {
+    click: async (selector, hoverOnly = false) => {
       const { x, y } = await read(`(() => {
         const element = document.querySelector(${JSON.stringify(selector)});
         element.scrollIntoView({ block: "center", inline: "center" });
@@ -124,7 +124,8 @@ async function openPage(send, url) {
       await send("input.performActions", {
         context,
         actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [
-          { type: "pointerMove", x, y }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 },
+          { type: "pointerMove", x, y },
+          ...(hoverOnly ? [] : [{ type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
         ] }],
       });
     },
@@ -179,6 +180,11 @@ async function checkSavedPassages({ js, read, click, reload, waitFor, viewport, 
   assert.deepEqual(await read('Array.from(document.querySelectorAll(".rehearsal-mark"), mark => mark.textContent)'), ["A", "B"]);
   await reload();
   assert.equal(await js("ui.passages.options.length"), 3);
+  await click('.rehearsal-mark[data-letter="B"]', true);
+  assert.equal(await js('document.querySelectorAll(".passage-preview > div").length'), 3);
+  assert(await js("!selection && selectionAnchor === undefined"));
+  await click('.score-bar[data-bar="1"]', true);
+  assert(await js('!document.querySelector(".passage-preview")'));
   await click('.rehearsal-mark[data-letter="A"]');
   assert.deepEqual(await read("selection"), opening);
   await click('.rehearsal-mark[data-letter="B"]');
@@ -300,6 +306,33 @@ async function checkReader({ js, read, click, waitFor, viewport, reload, key }) 
   await js("scrollTo(0, 400)");
   assert(await js("ui.play.getBoundingClientRect().bottom <= innerHeight && ui.next.getBoundingClientRect().top >= 0"));
   await js("scrollTo(0, 0)");
+  // Cross from the first system to the second during normal playback.
+  await js("selection = {start: 5, startAt: 0.875, end: 9}; updateBarSelection(); ui.play.click()");
+  await waitFor("playback?.bar === 5");
+  await waitFor("playback?.bar === 6 && window.scrollY > 0");
+  const secondSystemCentered = `(() => {
+    const staves = renderer.GraphicSheet.MeasureList[6].map(staff =>
+      staff.getSVGGElement().querySelector(".vf-stave").getBoundingClientRect());
+    const middle = (staves[0].top + staves.at(-1).bottom) / 2;
+    const visible = (document.querySelector(".toolbar").getBoundingClientRect().bottom +
+      innerHeight - document.querySelector(".practice").offsetHeight) / 2;
+    return Math.abs(middle - visible) < 2;
+  })()`;
+  await waitFor(secondSystemCentered);
+  await js("stopPlayback(); clearSelection(); scrollTo(0, 0); toggleMidi()");
+  await waitFor("inputs.size > 0 && !connecting");
+  // Play the expected chords through the same break using the virtual MIDI keyboard.
+  await js(`for (let i = 0; i < 100 && practice.CurrentMeasureIndex < 6; i++) {
+    for (const pitch of expected) {
+      [...inputs][0].dispatchEvent(new MIDIMessageEvent("midimessage", { data: Uint8Array.of(144, pitch, 80) }));
+    }
+  }`);
+  assert.equal(await js("practice.CurrentMeasureIndex"), 6);
+  await waitFor(secondSystemCentered);
+  await js("toggleMidi(); scrollTo(0, 0)");
+  await waitFor("!inputs.size && !access");
+  // The stats check uses this same browser profile and starts with an unplayed score.
+  await js('localStorage.removeItem("notesee-bars-played:" + scoreIdentity)');
   await key("?");
   assert(await js("ui.shortcuts.open"));
   await key("\uE00C");
@@ -319,6 +352,80 @@ async function checkReader({ js, read, click, waitFor, viewport, reload, key }) 
   await click("#clear-selection");
   assert(await js('!selection && ui["selection-actions"].hidden'));
   await js(`loadScore(new File([${JSON.stringify(fixture())}], "reader.musicxml"), { filename: "reader.musicxml" }, "file")`);
+  // The four quarter notes have uneven spacing after the clef and time signature.
+  await js(`passages = [
+    {letter: "A", name: "First", range: {start: 0, end: 0}},
+    {letter: "B", name: "Third", range: {start: 0, startAt: 0.5, end: 0, endAt: 0.75}},
+    {letter: "C", name: "Longer", range: {start: 0, startAt: 0.5, end: 1}}
+  ]; drawPassageMarks()`);
+  await click('.rehearsal-mark[data-letter="B"]', true);
+  assert(await js(`(() => {
+    const preview = document.querySelector(".passage-preview > div");
+    const box = selectionBars.get(0);
+    const start = box.cuts.find(cut => cut.time === 0.5).x;
+    const end = box.cuts.find(cut => cut.time === 0.75).x;
+    return Math.abs(parseFloat(preview.style.left) - start) < 0.1 &&
+      Math.abs(parseFloat(preview.style.width) - (end - start)) < 0.1;
+  })()`));
+  assert.match(await js(`document.querySelector('.rehearsal-mark[data-letter="C"]').title`), /Through bar .* on page 2/);
+  const marksAligned = `(() => {
+    const [opening, third] = document.querySelectorAll(".rehearsal-letters");
+    const note = renderer.GraphicSheet.MeasureList[0][0].staffEntries
+      .find(entry => entry.relInMeasureTimestamp.RealValue === 0.5).graphicalVoiceEntries[0].notes[0];
+    const head = scoreNotehead(note).getBoundingClientRect();
+    const group = third.getBoundingClientRect();
+    return opening.textContent === "A" && third.textContent === "BC" &&
+      opening.getBoundingClientRect().right < group.left &&
+      Math.abs(group.left + group.width / 2 - head.left - head.width / 2) < 1;
+  })()`;
+  assert(await js(marksAligned));
+  await click("#larger");
+  assert(await js(marksAligned));
+  await click("#smaller");
+  await js("refreshPassages()");
+  await click('.score-bar[data-bar="0"]');
+  const cue = () => read(`(() => {
+    const preview = getComputedStyle(document.querySelector(".score-bar"), "::after");
+    return [byId("selection-next").textContent, preview.left === "0px" ? "left" : "right", preview.color];
+  })()`);
+  assert.deepEqual(await cue(), ["Next tap ends the selection", "right", "rgb(164, 37, 59)"]);
+  assert.equal(await js('getComputedStyle(document.querySelector(".score-bar"), "::after").display'), "block");
+  await js("ui.next.focus()");
+  await key("\uE007");
+  await waitFor("pageIndex === 1 && selectionBars.has(1)");
+  assert.match(await js('ui["selection-status"].textContent'), /any page/);
+  assert.equal(await js("selectionAnchor"), 0);
+  assert.deepEqual(await cue(), ["Next tap ends the selection", "right", "rgb(164, 37, 59)"]);
+  await click('.score-bar[data-bar="1"]');
+  assert.deepEqual(await read("selection"), { start: 0, end: 1 });
+  assert.equal(await js('byId("selection-next").textContent'), "Next tap starts a new selection");
+  assert.equal(await js('getComputedStyle(document.querySelector(".score-bar"), "::after").display'), "none");
+  assert.match(await js('ui["selection-status"].textContent'), /2 bars · 2 pages/);
+  await click('.selection-continuation[data-jump-edge="start"]');
+  assert.deepEqual(await read("[pageIndex, document.activeElement.dataset.edge]"), [0, "start"]);
+  await key("\uE014");
+  await click('.selection-continuation[data-jump-edge="end"]');
+  await key("\uE012");
+  assert.deepEqual(await read("selection"), { start: 0, end: 1, startAt: 0.25, endAt: 0.75 });
+  await click('#selection-links [data-jump-edge="start"]');
+  assert.equal(await js("pageIndex"), 0);
+  await click('#selection-links [data-jump-edge="end"]');
+  assert.equal(await js("pageIndex"), 1);
+  await click("#clear-selection");
+  assert.deepEqual(await cue(), ["Next tap starts a selection", "left", "rgb(18, 99, 70)"]);
+  await viewport(375, 740);
+  await waitFor("ui.frame.clientWidth < 375 && pageWidth < 375");
+  await click('.score-bar[data-bar="1"]');
+  await js("ui.previous.focus()");
+  await key("\uE007");
+  await waitFor("pageIndex === 0 && selectionBars.has(0)");
+  assert.deepEqual(await cue(), ["Next tap ends the selection", "left", "rgb(164, 37, 59)"]);
+  await click('.score-bar[data-bar="0"]');
+  assert.deepEqual(await read("selection"), { start: 0, end: 1 });
+  await click("#clear-selection");
+  assert(await js('!document.querySelector(".selection-continuation:not([hidden])")'));
+  await viewport(1280, 800);
+  await waitFor("pageWidth > 375");
   await click('.score-bar[data-bar="0"]');
   await click("#loop");
   await click("#play");
@@ -913,13 +1020,13 @@ async function checkScales({ js, click, read, key, waitFor, viewport, reload }) 
       Object.defineProperty(event, "timeStamp", { value: time });
       [...inputs][0].dispatchEvent(event);
     };
-    window.playScale = (root, interval, separation = 12, length = 29) => {
+    window.playScale = (root, interval, separation = 12, length = 29, jitter = 25, dynamics = 20) => {
       const up = [0,2,4,5,7,9,11,12,14,16,17,19,21,23,24];
       const steps = up.concat(up.slice(0,-1).reverse());
       steps.slice(0,length).forEach((step, i) => {
         for (const right of [true, false]) {
           const pitch = root + step + (right ? separation : 0);
-          scaleNote(pitch, right ? 80 + i % 2 * 20 : 60, scaleTime + i * interval + (right ? i % 2 * 25 : 10));
+          scaleNote(pitch, right ? 80 + i % 2 * dynamics : 60, scaleTime + i * interval + (right ? i % 2 * jitter : 10));
         }
       });
       scaleTime += length * interval;
@@ -936,7 +1043,15 @@ async function checkScales({ js, click, read, key, waitFor, viewport, reload }) 
   }
   assert(await js("scaleMidi.every(e => e.output === preferredPracticeMidiOutput().id) && !scaleAudio.length"));
   assert.equal(await js('byId("scale-progress").textContent'), "2 / 12");
-  assert.deepEqual(await read('scales.buttons.filter(b => b.classList.contains("played")).map(b => b.textContent)'), ["G", "E♭"]);
+  assert.deepEqual(await read('scales.buttons.filter(b => b.classList.contains("played")).map(b => b.firstChild.data)'), ["G", "E♭"]);
+  const summary = index => read(`Array.from(scales.buttons[${index}].children, span => span.textContent)`);
+  assert.deepEqual(await summary(0), []);
+  assert.deepEqual(await summary(1), ["120 BPM", "13 · 5"]);
+  assert.deepEqual(await summary(9), ["80 BPM", "13 · 5"]);
+  assert.match(await js('scales.buttons[1].getAttribute("aria-label")'), /G major.*120 BPM.*timing SD 13 ms.*velocity SD 5/);
+  const ranks = index => read(`Array.from(scales.buttons[${index}].querySelectorAll(".best, .worst"), el => [el.textContent, el.className])`);
+  assert.deepEqual(await ranks(1), [["120 BPM", "best"]]);
+  assert.deepEqual(await ranks(9), [["80 BPM", "worst"]]);
   await click("#scale-keys button:nth-child(2)");
   const results = () => read('Array.from(byId("scale-result").tBodies[0].rows, r => Array.from(r.cells, c => c.textContent))');
   assert.deepEqual(await results(), [["BPM", "120", "120"], ["Timing SD (ms)", "0.0", "25.0"],
@@ -946,8 +1061,14 @@ async function checkScales({ js, click, read, key, waitFor, viewport, reload }) 
   await js("playScale(48, 600); playScale(48, 400)");
   assert.equal(await js('byId("scale-count").textContent'), "2 runs · Latest");
   assert.deepEqual((await results())[0], ["BPM", "150", "150"]);
+  assert.deepEqual(await summary(0), ["150 BPM", "13 · 5"]);
   await js("for (let i = 0; i < 12; i++) playScale(36 + i, 750)");
   assert(await js('byId("scale-progress").textContent === "12 / 12"'));
+  assert(await js('!byId("scale-keys").querySelector(".best, .worst")'));
+  await js("playScale(43, 500, 12, 29, 0, 40); playScale(51, 900, 12, 29, 40, 0)");
+  assert.deepEqual(await ranks(1), [["120 BPM", "best"], ["0", "best"], ["10", "worst"]]);
+  assert.deepEqual(await ranks(9), [["67 BPM", "worst"], ["20", "worst"], ["0", "best"]]);
+  assert.deepEqual(await ranks(0), []);
   await viewport(375, 700);
   assert(await js('byId("scales").scrollWidth <= byId("scales").clientWidth'));
   await key("\uE00C");
@@ -957,8 +1078,11 @@ async function checkScales({ js, click, read, key, waitFor, viewport, reload }) 
   await reload();
   await click("#open-scales");
   assert.equal(await js('byId("scale-progress").textContent'), "12 / 12");
+  assert.deepEqual(await summary(0), ["80 BPM", "13 · 5"]);
   await click("#scale-options");
   await click("#scale-reset");
+  assert.deepEqual(await summary(0), []);
+  assert(await js('byId("scale-legend").hidden'));
   assert.equal(await js('byId("scale-progress").textContent'), "0 / 12");
 }
 
