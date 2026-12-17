@@ -876,26 +876,42 @@ async function checkScales({ js, click, read, key, waitFor, viewport, reload }) 
   assert.deepEqual(await read('scales.buttons.map(button => button.textContent)'),
     ["C", "G", "D", "A", "E", "B", "F♯", "D♭", "A♭", "E♭", "B♭", "F"]);
   await click("#scale-connect");
-  await waitFor("inputs.size > 0");
+  await waitFor('inputs.size > 0 && practiceAudio?.state === "running"');
   await js(`window.scaleMidi = [];
-    MIDIOutput.prototype.send = data => scaleMidi.push([...data]);
+    window.scaleAudio = [];
+    playPracticeTones = pitches => scaleAudio.push(pitches);
+    MIDIOutput.prototype.send = function(data, time) {
+      scaleMidi.push({ data: [...data], time, output: this.id });
+    };
+    window.scalePitches = command => scaleMidi.filter(e => e.data[0] === command).map(e => e.data[1]);
+    window.scaleTime = 0;
+    window.scaleNote = (pitch, velocity, time) => {
+      const event = new MIDIMessageEvent("midimessage", { data: Uint8Array.of(144, pitch, velocity) });
+      Object.defineProperty(event, "timeStamp", { value: time });
+      [...inputs][0].dispatchEvent(event);
+    };
     window.playScale = (root, interval, separation = 12, length = 29) => {
       const up = [0,2,4,5,7,9,11,12,14,16,17,19,21,23,24];
       const steps = up.concat(up.slice(0,-1).reverse());
       steps.slice(0,length).forEach((step, i) => {
         for (const right of [true, false]) {
           const pitch = root + step + (right ? separation : 0);
-          const event = new MIDIMessageEvent("midimessage", {
-            data: Uint8Array.of(144, pitch, right ? 80 + i % 2 * 20 : 60)
-          });
-          Object.defineProperty(event, "timeStamp", { value: i * interval + (right ? i % 2 * 25 : 10) });
-          [...inputs][0].dispatchEvent(event);
+          scaleNote(pitch, right ? 80 + i % 2 * 20 : 60, scaleTime + i * interval + (right ? i % 2 * 25 : 10));
         }
       });
+      scaleTime += length * interval;
     };
     playScale(48, 750, 12, 28);`);
   assert.equal(await js('byId("scale-progress").textContent'), "0 / 12");
+  assert.deepEqual(await read("scaleMidi"), []);
+  await js("scales.resetRun(); playScale(51, 750, 12, 2); scaleNote(54, 60, scaleTime);");
+  assert.deepEqual(await read("scalePitches(0x91)"), [58, 51]);
+  assert.equal(await js('byId("scale-progress").textContent'), "0 / 12");
   await js("playScale(31, 500, 24); playScale(51, 750)");
+  for (const command of [0x91, 0x81]) {
+    assert.deepEqual(await read(`scalePitches(${command})`), [58, 51, 79, 83, 86, 75, 79, 82]);
+  }
+  assert(await js("scaleMidi.every(e => e.output === preferredPracticeMidiOutput().id) && !scaleAudio.length"));
   assert.equal(await js('byId("scale-progress").textContent'), "2 / 12");
   assert.deepEqual(await read('scales.buttons.filter(b => b.classList.contains("played")).map(b => b.textContent)'), ["G", "E♭"]);
   await click("#scale-keys button:nth-child(2)");
@@ -908,7 +924,7 @@ async function checkScales({ js, click, read, key, waitFor, viewport, reload }) 
   assert.equal(await js('byId("scale-count").textContent'), "2 runs · Latest");
   assert.deepEqual((await results())[0], ["BPM", "150", "150"]);
   await js("for (let i = 0; i < 12; i++) playScale(36 + i, 750)");
-  assert(await js('!scaleMidi.length && byId("scale-progress").textContent === "12 / 12"'));
+  assert(await js('byId("scale-progress").textContent === "12 / 12"'));
   await viewport(375, 700);
   assert(await js('byId("scales").scrollWidth <= byId("scales").clientWidth'));
   await key("\uE00C");

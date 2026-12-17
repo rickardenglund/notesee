@@ -90,9 +90,27 @@ class ScaleTrainer {
     for (const button of this.buttons) button.classList.remove("playing");
   }
 
+  playCue(success) {
+    const tonic = this.pairs[0][0].pitch % 12;
+    const pitches = success ? [72 + tonic, 76 + tonic, 79 + tonic] : [55 + tonic, 48 + tonic];
+    playPracticeArpeggio(pitches, success ? 75 : 90, preferredPracticeMidiOutput());
+  }
+
   note(pitch, velocity, time) {
     const hit = { pitch, velocity, time };
+    const previous = this.pairs.at(-1);
+    if (previous && time - Math.max(previous[0].time, previous[1].time) > 6000) this.resetRun();
     const first = this.pending;
+    if (this.pairs.length >= 2) {
+      const step = majorSteps[this.pairs.length];
+      const expected = this.pairs[0].some(note => note.pitch + step === pitch);
+      if (!expected || (first && (first.pitch === pitch || time - first.time > 250))) {
+        this.playCue(false);
+        this.resetRun();
+        this.pending = hit;
+        return;
+      }
+    }
     // Match octave pairs in either attack order, independently of the player's tempo.
     if (!first || time - first.time > 250 || first.pitch === pitch || (first.pitch - pitch) % 12) {
       this.pending = hit;
@@ -100,7 +118,6 @@ class ScaleTrainer {
     }
     this.pending = undefined;
     const pair = first.pitch < pitch ? [first, hit] : [hit, first];
-    if (this.pairs.length && time - this.pairs.at(-1)[1].time > 6000) this.resetRun();
     this.pairs.push(pair);
     // Keep the longest prefix of a scale after a false start or a change of key.
     while (!this.pairs.every((notes, i) => notes.every((note, hand) =>
@@ -114,6 +131,7 @@ class ScaleTrainer {
     const name = majorKeys[index];
     const hands = [0, 1].map(hand => scaleMetrics(this.pairs.map(notes => notes[hand])));
     this.results[name] = { count: (this.results[name]?.count ?? 0) + 1, hands };
+    this.playCue(true);
     this.resetRun();
     this.updateCircle();
     if (this.selected === name) this.showCenter(name);

@@ -299,10 +299,10 @@ const scoreMetrics = ["accuracy", "steadiness", "tempo"];
 const speedTempoStepBpm = 5;
 // Metronome Click in the General MIDI drum kit, played on channel 10.
 const metronomeNote = 33;
-// Tempo changes sound on their own channel so the cue never takes over the player's piano voice.
-const speedCueChannel = 1;
+// Use a separate channel for scale and tempo cues to preserve the player's piano voice.
+const practiceCueChannel = 1;
 // General MIDI Vibraphone.
-const speedCueProgram = 11;
+const practiceCueProgram = 11;
 let timingRelative = getPreference("timing-relative") === "true";
 let access;
 let connecting = false;
@@ -1342,7 +1342,7 @@ function stopSpeedMetronome() {
     try {
       output.clear?.();
       // Clearing drops any scheduled tempo cue releases.
-      output.send([0xb0 | speedCueChannel, 123, 0]);
+      output.send([0xb0 | practiceCueChannel, 123, 0]);
       sendPracticeMidiCue(output, 0x89, [metronomeNote], 0);
     } catch (error) {
       console.error(error);
@@ -1473,16 +1473,18 @@ function playSpeedTempoCue(raised, delay = 0) {
   // Rising tonic arpeggio for a faster tempo, falling from the fifth for a slower one.
   const pitches = raised ? [0, third, 7, 12].map((step) => 72 + tonic + step)
     : [7, third, 0].map((step) => 60 + tonic + step);
-  const spacing = 110;
-  const output = speedMidiOutput();
+  playPracticeArpeggio(pitches, 110, speedMidiOutput(), delay);
+}
+
+function playPracticeArpeggio(pitches, spacing, output, delay = 0) {
   if (output?.state === "connected") {
     try {
       const start = performance.now() + delay;
-      output.send([0xc0 | speedCueChannel, speedCueProgram]);
+      output.send([0xc0 | practiceCueChannel, practiceCueProgram]);
       for (const [index, pitch] of pitches.entries()) {
         const time = start + index * spacing;
-        sendPracticeMidiCue(output, 0x90 | speedCueChannel, [pitch], 80, time);
-        sendPracticeMidiCue(output, 0x80 | speedCueChannel, [pitch], 0, time + (index === pitches.length - 1 ? 450 : 200));
+        sendPracticeMidiCue(output, 0x90 | practiceCueChannel, [pitch], 80, time);
+        sendPracticeMidiCue(output, 0x80 | practiceCueChannel, [pitch], 0, time + (index === pitches.length - 1 ? 450 : 200));
       }
       return;
     } catch (error) {
@@ -3559,6 +3561,7 @@ ui["playing-mode"].append(...Object.entries(playingModes).map(([mode, label]) =>
 ui["playing-mode"].addEventListener("change", renderPlayingStats);
 const scales = new ScaleTrainer();
 byId("open-scales").addEventListener("click", () => {
+  preparePracticeAudio();
   playingStats.stop();
   pressed.clear();
   stopPlayback();
@@ -3568,7 +3571,7 @@ byId("open-scales").addEventListener("click", () => {
   byId("scale-options").focus({ preventScroll: true });
   updateMidiStatus();
 });
-byId("scale-connect").addEventListener("click", toggleMidi);
+byId("scale-connect").addEventListener("click", connectPracticeMidi);
 byId("leave-scales").addEventListener("click", () => {
   playingStats.stop();
   scales.resetRun();
