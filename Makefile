@@ -1,8 +1,10 @@
 PORT ?= 8000
+LOCAL_SCORES_DIR ?= local-scores
 
 .PHONY: serve
 serve:
 	@set -e; \
+	mkdir -p "$(LOCAL_SCORES_DIR)"; \
 	tls_dir=$$(mktemp -d); \
 	trap 'rm -f "$$tls_dir/cert.pem" "$$tls_dir/key.pem"; rmdir "$$tls_dir"' EXIT; \
 	trap 'exit 130' INT; \
@@ -11,5 +13,4 @@ serve:
 		-noenc -days 1 -subj '/CN=localhost' \
 		-addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
 		-keyout "$$tls_dir/key.pem" -out "$$tls_dir/cert.pem"; \
-	python3 -u -m http.server $(PORT) --bind 127.0.0.1 --directory web \
-		--tls-cert "$$tls_dir/cert.pem" --tls-key "$$tls_dir/key.pem"
+	python3 -u serve.py $(PORT) "$(LOCAL_SCORES_DIR)" "$$tls_dir/cert.pem" "$$tls_dir/key.pem"

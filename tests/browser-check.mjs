@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,7 +9,10 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const timeout = 10000;
-const profile = await mkdtemp(join(tmpdir(), "notesee-firefox-"));
+const checkUserScores = process.argv.includes("--local-scores");
+const runs = join(root, "tests", ".browser-runs");
+await mkdir(runs, { recursive: true });
+const profile = await mkdtemp(join(runs, "firefox-"));
 const processes = [];
 const logs = [];
 let socket;
@@ -219,12 +221,13 @@ async function checkSavedPassages({ js, read, click, reload, waitFor, viewport, 
   await search("prelude e minor");
   assert.equal(await js('ui["library-count"].textContent'), "1 score");
   await key("\uE015");
-  assert.equal(await js("document.activeElement.dataset.score"), "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin");
+  const arrangement = "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin";
+  assert.equal(await js("document.activeElement.dataset.score"), arrangement);
   await key("\uE007");
-  await waitFor('!loading && libraryChoice === "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin"');
+  await waitFor("!loading && libraryChoice === " + JSON.stringify(arrangement));
   assert.equal(await js("ui.passages.options.length"), 1);
   await click("#library");
-  assert(await js('ui["library-results"].querySelector("[aria-current]").dataset.score === "Prlude_No._4_in_E_Minor_Op._28_-_Frdric_Chopin"'));
+  assert.equal(await js('ui["library-results"].querySelector("[aria-current]").dataset.score'), arrangement);
   await click(`[data-score="${original}"]`);
   await waitFor("!loading && libraryChoice === " + JSON.stringify(original));
   assert.equal(await js("ui.passages.options.length"), 2);
@@ -1019,6 +1022,39 @@ async function checkPlayingStats({ js, read, click, key, reload, viewport, waitF
   assert.deepEqual(await readRows(), secondDay);
 }
 
+async function checkLocalScores({ js, click, reload, waitFor }) {
+  const filename = "My score #1.MusicXML";
+  const file = join(profile, "scores", filename);
+  await writeFile(file, fixture());
+  await writeFile(join(profile, "scores", "notes.txt"), "Practice notes");
+  await click("#library");
+  await waitFor(`localScores.has(${JSON.stringify("local:" + filename)})`);
+  assert.equal(await js('[...document.querySelectorAll("#library-results h3")].some(heading => heading.textContent === "Local scores")'), true);
+  assert.equal(await js('document.querySelector(\'[data-score="local:notes.txt"]\') === null'), true);
+  await click(`[data-score="local:${filename}"]`);
+  await waitFor(`!loading && libraryChoice === ${JSON.stringify("local:" + filename)}`);
+  assert.equal(await js("measures.length"), 2);
+  await reload();
+  assert.equal(await js("libraryChoice"), "local:" + filename);
+  await rm(file);
+  await reload();
+  assert.equal(await js("libraryChoice"), "Schumann_Traeumerei_Op_15_No_7");
+}
+
+async function checkUserLocalScores({ js, click, waitFor }) {
+  const filenames = JSON.parse(await js('fetch("./local-scores/").then(response => response.text())'));
+  assert(filenames.length, "Add at least one score to local-scores/ before running this check");
+  for (const filename of filenames) {
+    const choice = JSON.stringify("local:" + filename);
+    await click("#library");
+    await waitFor(`localScores.has(${choice})`);
+    await js(`[...ui["library-results"].querySelectorAll("button")]
+      .find(button => button.dataset.score === ${choice}).click()`);
+    await waitFor(`!loading && (libraryChoice === ${choice} || !ui["score-error"].hidden)`);
+    assert.equal(await js(`libraryChoice === ${choice} && measures.length > 0`), true, filename);
+  }
+}
+
 try {
   await writeFile(join(profile, "user.js"), [
     'user_pref("midi.testing", true);',
@@ -1026,7 +1062,9 @@ try {
     'user_pref("media.navigator.permission.disabled", true);',
     'user_pref("media.autoplay.default", 0);',
   ].join("\n"));
-  const server = start("make", ["serve", "PORT=0"]);
+  const serverArgs = ["serve", "PORT=0"];
+  if (!checkUserScores) serverArgs.push("LOCAL_SCORES_DIR=" + join(profile, "scores"));
+  const server = start("make", serverArgs);
   const browser = start("firefox", ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0"]);
   const [port, remote] = await deadline(Promise.all([
     listenFor(server.stdout, /port (\d+)/),
@@ -1035,7 +1073,7 @@ try {
   await connect(remote);
   const send = webdriver();
   await send("session.new", { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
-  for (const [name, check] of [
+  const checks = checkUserScores ? [["Scores from local-scores/", checkUserLocalScores]] : [
     ["Reader controls, browser loops and forward +1 progress", checkReader],
     ["Saved practice passages, rehearsal marks, and arrangement isolation", checkSavedPassages],
     ["Piano Visualizer live MIDI, note trails, pedals, and independent layout", checkPianoVisualizer],
@@ -1043,7 +1081,9 @@ try {
     ["MIDI playback, repeats, sustain, Zen, and +1", checkMidiAndPractice],
     ["Speed practice tempo, clean-run streak, failure cue, and MIDI lifecycle", checkSpeedPractice],
     ["Playing stats MIDI activity, daily attribution, filters, and persistence", checkPlayingStats],
-  ]) {
+    ["Local score discovery, opening, and restoration", checkLocalScores],
+  ];
+  for (const [name, check] of checks) {
     const page = await openPage(send, "https://127.0.0.1:" + port);
     try {
       await check(page);
